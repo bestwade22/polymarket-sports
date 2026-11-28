@@ -285,23 +285,28 @@ class DynamoStore:
         would show a scale-down time for a listener that never ran.
         """
         ts = int(ts if ts is not None else time.time())
-        names = {"#up": "scale_up_at", "#down": "scale_down_at"}
         values = {
             ":ts": _serialize(ts),
             ":desired": _serialize(int(desired)),
             ":ttl": _serialize(self._ttl_timestamp()),
         }
         if int(desired) >= 1:
+            # Only the name this expression uses may be passed in
+            # ExpressionAttributeNames - DynamoDB rejects the request when
+            # an unused placeholder is present ("Value provided in
+            # ExpressionAttributeNames unused in expressions").
             expression = (
                 "SET #up = if_not_exists(#up, :ts), "
                 "last_scale_ts = :ts, desired_count = :desired, expires_at = :ttl"
             )
+            names = {"#up": "scale_up_at"}
             condition = None
         else:
             expression = (
                 "SET #down = if_not_exists(#down, :ts), "
                 "last_scale_ts = :ts, desired_count = :desired, expires_at = :ttl"
             )
+            names = {"#up": "scale_up_at", "#down": "scale_down_at"}
             # Only record the scale-down if the listener was actually up.
             condition = "attribute_exists(#up)"
 

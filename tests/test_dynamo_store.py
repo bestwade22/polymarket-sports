@@ -162,3 +162,67 @@ def test_nested_structures_are_serialised(store: DynamoStore):
     )
     game = store.get_game("nba-phi-bkn-2026-11-16")
     assert game["teams"]["away"]["abbr"] == "PHI"
+
+
+class TestListenerHealthRecord:
+    """The listener's health record round-trips through DynamoDB."""
+
+    def test_the_health_record_is_written_and_read_back(self, store: DynamoStore):
+        store.put_listener_health(
+            "2026-11-16",
+            {
+                "state": "running",
+                "started_ts": 1794875400,
+                "last_heartbeat_ts": 1794875500,
+                "last_message": "Heartbeat: 1 armed game(s)",
+                "armed_count": 1,
+                "token_count": 2,
+                "pid": 42,
+                "messages": [{"ts": 1794875500, "message": "Heartbeat"}],
+            },
+        )
+        health = store.get_listener_health("2026-11-16")
+        assert health["state"] == "running"
+        assert int(health["last_heartbeat_ts"]) == 1794875500
+        assert int(health["armed_count"]) == 1
+        assert health["messages"][0]["message"] == "Heartbeat"
+
+    def test_a_missing_health_record_is_none(self, store: DynamoStore):
+        assert store.get_listener_health("2026-11-16") is None
+
+
+class TestScaleRecord:
+    """The scaler's scale-up / scale-down record."""
+
+    def test_the_scale_up_is_recorded(self, store: DynamoStore):
+        store.record_scale("2026-11-16", desired=1, ts=1794875400)
+        record = store.get_scale_record("2026-11-16")
+        assert int(record["scale_up_at"]) == 1794875400
+        assert int(record["desired_count"]) == 1
+
+    def test_the_first_scale_up_is_kept(self, store: DynamoStore):
+        store.record_scale("2026-11-16", desired=1, ts=1794875400)
+        store.record_scale("2026-11-16", desired=1, ts=1794876000)
+        record = store.get_scale_record("2026-11-16")
+        assert int(record["scale_up_at"]) == 1794875400
+        # The last touch is still tracked separately.
+        assert int(record["last_scale_ts"]) == 1794876000
+
+    def test_the_scale_down_is_recorded_after_a_scale_up(self, store: DynamoStore):
+        store.record_scale("2026-11-16", desired=1, ts=1794875400)
+        store.record_scale("2026-11-16", desired=0, ts=1794880000)
+        record = store.get_scale_record("2026-11-16")
+        assert int(record["scale_down_at"]) == 1794880000
+
+    def test_a_scale_down_before_any_scale_up_is_ignored(self, store: DynamoStore):
+        # The scale job re-asserts a desired count of 0 every five minutes
+        # before the window opens. That must not look like a scale-down.
+        store.record_scale("2026-11-16", desired=0, ts=1794880000)
+        assert store.get_scale_record("2026-11-16") is None
+
+    def test_the_first_scale_down_is_kept(self, store: DynamoStore):
+        store.record_scale("2026-11-16", desired=1, ts=1794875400)
+        store.record_scale("2026-11-16", desired=0, ts=1794880000)
+        store.record_scale("2026-11-16", desired=0, ts=1794880500)
+        record = store.get_scale_record("2026-11-16")
+        assert int(record["scale_down_at"]) == 1794880000

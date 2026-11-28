@@ -351,8 +351,15 @@
 
     fetch(url)
       .then(function (r) {
-        if (!r.ok) throw new Error("HTTP " + r.status);
-        return r.json();
+        return r.json().catch(function () { return {}; }).then(function (body) {
+          if (!r.ok) {
+            // The API puts the reason in the body. Showing it turns a
+            // bare "HTTP 500" into something actionable.
+            var detail = body && body.error ? body.error : "HTTP " + r.status;
+            throw new Error(detail);
+          }
+          return body;
+        });
       })
       .then(function (data) {
         renderSummary(data.summary);

@@ -197,7 +197,32 @@ def listener_health_view(
 
     All three are optional: the dashboard shows what is known and leaves
     the rest blank, rather than guessing.
+
+    This function never raises. The listener's records are written by
+    other jobs and their shape is not under the dashboard's control, so a
+    malformed record must degrade the panel, not fail the whole page.
     """
+    try:
+        return _listener_health_view(health, scale, window)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not build the listener health view: %s", exc)
+        return {
+            "state": "unknown",
+            "messages": [],
+            "scale_up_at": None,
+            "scale_down_at": None,
+            "window_start_ts": None,
+            "window_end_ts": None,
+            "window_open": None,
+        }
+
+
+def _listener_health_view(
+    health: Optional[dict[str, Any]],
+    scale: Optional[dict[str, Any]],
+    window: Optional[dict[str, Any]],
+) -> dict[str, Any]:
+    """The body of :func:`listener_health_view`, without the safety net."""
     health = health or {}
     scale = scale or {}
     window = window or {}

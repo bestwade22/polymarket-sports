@@ -89,7 +89,16 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                    len(payload.get("logs") or []))
     except Exception as exc:  # noqa: BLE001
         logger.exception("dashboard-api: FAILED building dashboard for %s", day)
-        return _response(500, {"error": str(exc), "date": day})
+        # The body carries the reason so the browser can show it instead of
+        # a bare "HTTP 500". The traceback is in the log, not the response.
+        return _response(
+            500,
+            {
+                "error": f"{type(exc).__name__}: {exc}",
+                "date": day,
+                "hint": "See the dashboard-api log group for the full traceback",
+            },
+        )
 
     if str(params.get("live", "")).strip() in ("1", "true", "yes"):
         logger.info("dashboard-api: fetching live prices for %d games",

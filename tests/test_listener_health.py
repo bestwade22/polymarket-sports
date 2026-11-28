@@ -191,3 +191,31 @@ class TestDashboardIncludesTheListener:
 
         payload = build_dashboard("2026-11-27", store=BrokenStore())
         assert payload["listener"]["state"] == "unknown"
+
+
+class TestMalformedListenerRecords:
+    """A malformed record degrades the panel, it does not fail the page."""
+
+    def test_a_malformed_health_record_does_not_raise(self) -> None:
+        # The record is written by another job, so its shape is not under
+        # the dashboard's control.
+        view = listener_health_view(
+            {"state": {"not": "a string"}, "messages": "not a list"},
+            "not a dict",
+            [],
+        )
+        assert view["state"] == "unknown"
+        assert view["messages"] == []
+
+    def test_a_non_dict_health_record_does_not_raise(self) -> None:
+        view = listener_health_view(["not", "a", "dict"], None, None)
+        assert view["state"] == "unknown"
+
+    def test_the_messages_that_are_not_dicts_are_dropped(self) -> None:
+        view = listener_health_view(
+            {"state": "running", "messages": ["a string", {"ts": 1, "message": "ok"}]},
+            None,
+            None,
+        )
+        assert len(view["messages"]) == 1
+        assert view["messages"][0]["message"] == "ok"

@@ -744,12 +744,25 @@ Resources:
                   - ecs:DescribeServices
                 Resource: !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:service/${Cluster}/*"
               # The daily fetch creates the one-shot window schedules.
+              #
+              # The schedule ARN carries the scheduler *group* before the
+              # name: arn:...:schedule/<group>/<name>. A schedule created
+              # without a group lands in "default", so the resource must
+              # be "schedule/default/<name>". An ARN pattern of
+              # "schedule/<stack>*" does not match, because the wildcard in
+              # an IAM ARN does not cross a "/" - and the fetch then fails
+              # with AccessDenied on CreateSchedule.
               - Effect: Allow
                 Action:
                   - scheduler:CreateSchedule
                   - scheduler:DeleteSchedule
                   - scheduler:GetSchedule
-                Resource: !Sub "arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/${AWS::StackName}*"
+                  - scheduler:ListSchedules
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/default/${AWS::StackName}*"
+                  # The same schedules are read and listed by name, which
+                  # resolves to the group's name rather than its ARN.
+                  - !Sub "arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/${AWS::StackName}*"
               # Creating a schedule that targets the ECS service means
               # passing the scheduler's execution role.
               - Effect: Allow
