@@ -222,8 +222,25 @@ class Settings:
     ).strip()
     # Minimum minutes before tip-off for the snapshot job to consider a game.
     snapshot_min_lead_minutes: int = _env_int("SNAPSHOT_MIN_LEAD_MINUTES", 0)
-    # Days of retention for DynamoDB items (TTL).
-    ttl_days: int = _env_int("TTL_DAYS", 3)
+
+    # --- DynamoDB retention ------------------------------------------------
+    # Retention per item class, in days. 0 means "keep forever": the item is
+    # written without an expires_at attribute, so DynamoDB's TTL never
+    # removes it.
+    #
+    # The classes are split by value and by volume:
+    #
+    #   SLATE - the game, its trades, and the day's window / scale / listener
+    #     health records. This is the review history: it is small, and it is
+    #     what you come back to when a game misbehaved.
+    #   LOG   - the diagnostic log lines. The highest-volume item by far
+    #     (every user-socket frame writes one) and only interesting while
+    #     chasing a problem, so they expire on their own clock.
+    #   BATCH - a full duplicate of the day's game metadata plus the league
+    #     standings, and nothing in the production code ever reads it.
+    slate_retention_days: int = _env_int("SLATE_RETENTION_DAYS", 0)
+    log_retention_days: int = _env_int("LOG_RETENTION_DAYS", 30)
+    batch_retention_days: int = _env_int("BATCH_RETENTION_DAYS", 3)
 
     # --- AWS / local endpoints --------------------------------------------
     aws_region: str = os.getenv("AWS_REGION", "ap-east-1")

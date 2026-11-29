@@ -220,10 +220,35 @@ One DynamoDB table, `SportsBotState`:
 | `GAME#<slug>` | `LOG#<ts>#<id>` | One log line |
 | `DATE#<date>` | `BATCH` | The day's schedule and standings |
 | `DATE#<date>` | `WINDOW` | The derived listener window for the day |
+| `DATE#<date>` | `SCALE` | When the listener was scaled up and down |
+| `DATE#<date>` | `HEALTH` | The listener's own health record |
 
 `GSI1` (`gsi1pk` / `gsi1sk`) indexes a whole ET day, so the dashboard API
-answers with one query. Every item carries `expires_at` (TTL: game time +
-3 days).
+answers with one query.
+
+### Retention
+
+Items carry `expires_at` (epoch seconds) for DynamoDB's TTL, but retention
+is set per item class rather than globally:
+
+| Class | Items | Default | Env var |
+|---|---|---|---|
+| Slate | `META`, `TRADE#`, `WINDOW`, `SCALE`, `HEALTH` | kept forever | `SLATE_RETENTION_DAYS=0` |
+| Log | `LOG#` | 30 days | `LOG_RETENTION_DAYS=30` |
+| Batch | `BATCH` | 3 days | `BATCH_RETENTION_DAYS=3` |
+
+`0` means "keep forever": the item is written without `expires_at`, so
+DynamoDB's TTL never removes it.
+
+The split exists because the three classes have very different value and
+very different volume. The slate is the review history - it is what you
+come back to when a game misbehaved - and it is small: a game plus its
+trades and the day's records is a couple of kilobytes, so keeping a whole
+season forever costs a fraction of a cent. The log lines are the opposite:
+every user-socket frame writes one, so they are the highest-volume item by
+far, and they are only interesting while chasing a problem. The batch is a
+full duplicate of the day's game metadata plus the standings, and nothing
+in the production code reads it.
 
 ## Deployment
 
@@ -284,8 +309,18 @@ are ignored. See `docs/aws-console-setup.md` for the one-time AWS setup.
 | `snapshot-price` Lambda, 8,640 invocations/mo | $0.07 |
 | `scale-listener` Lambda, 8,640 invocations/mo | $0.07 |
 | `trade-worker` Lambda, ~1,500 invocations/mo | $0.04 |
-| DynamoDB | < $0.01 |
+| DynamoDB storage | < $0.01 (a whole season of slates is ~21 MB, incl. the GSI copy) |
+| DynamoDB requests | < $1 (dominated by dashboard reads, not by retention) |
 | SQS + API Gateway + S3 + CloudWatch | < $0.10 |
+
+Keeping the slate forever does not change the bill. Storage is not the
+constraint: a whole season's slates are about 21 MB (the table plus the
+GSI1 copy), which is far inside the 25 GB free storage tier, and the cost
+of storing it is under a cent a month. Retention changes how much is
+*written* and *read*, and neither of those depends on how long an item is
+kept - an item is written once and read when the dashboard asks for it. The
+slate is also the smallest thing stored; the log lines are the
+highest-volume item, and they keep their own 30-day clock.
 
 **Keep `DRY_RUN=true` until paper trading has validated the edge.** Holding
 a losing position to resolution is a 100% loss on that share, so the

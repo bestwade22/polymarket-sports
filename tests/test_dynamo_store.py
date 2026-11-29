@@ -64,7 +64,65 @@ def test_put_and_get_game(store: DynamoStore):
     assert game["away_abbr"] == "PHI"
     assert game["pk"] == game_pk("nba-phi-bkn-2026-11-16")
     assert game["sk"] == "META"
-    assert "expires_at" in game
+
+
+class TestRetention:
+    """Each item class carries its own TTL, and 0 means keep forever."""
+
+    def test_the_slate_is_kept_forever_by_default(self, store: DynamoStore):
+        store.put_game("nba-phi-bkn-2026-11-16", _game_meta())
+        game = store.get_game("nba-phi-bkn-2026-11-16")
+        # No expires_at at all - DynamoDB's TTL cannot delete it.
+        assert "expires_at" not in game
+
+    def test_the_log_lines_expire_on_their_own_clock(self, store: DynamoStore):
+        store.put_game("nba-phi-bkn-2026-11-16", _game_meta())
+        store.put_log("nba-phi-bkn-2026-11-16", "armed", {"x": 1})
+        logs = store.get_logs("nba-phi-bkn-2026-11-16")
+        assert logs
+        assert "expires_at" in logs[0]
+
+    def test_the_daily_batch_expires_quickly(self, store: DynamoStore):
+        store.put_daily_batch("2026-11-16", {"game_count": 1})
+        batch = store.get_daily_batch("2026-11-16")
+        assert "expires_at" in batch
+
+    def test_a_positive_slate_retention_adds_the_ttl(
+        self, store: DynamoStore, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(settings, "slate_retention_days", 14)
+        store.put_game("nba-phi-bkn-2026-11-16", _game_meta())
+        game = store.get_game("nba-phi-bkn-2026-11-16")
+        assert "expires_at" in game
+
+    def test_a_stale_ttl_is_removed_when_the_slate_is_kept_forever(
+        self, store: DynamoStore, monkeypatch: pytest.MonkeyPatch
+    ):
+        # An item written under a TTL, then written again after the retention
+        # class changed to "keep forever", must not keep the old expires_at -
+        # DynamoDB would still delete it.
+        monkeypatch.setattr(settings, "slate_retention_days", 14)
+        store.put_game("nba-phi-bkn-2026-11-16", _game_meta())
+        assert "expires_at" in store.get_game("nba-phi-bkn-2026-11-16")
+
+        monkeypatch.setattr(settings, "slate_retention_days", 0)
+        store.update_game("nba-phi-bkn-2026-11-16", {"status": "armed"})
+        game = store.get_game("nba-phi-bkn-2026-11-16")
+        assert "expires_at" not in game
+        assert game["status"] == "armed"
+
+    def test_the_scale_record_is_kept_forever(
+        self, store: DynamoStore, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(settings, "slate_retention_days", 14)
+        store.record_scale("2026-11-16", desired=1, ts=1794875400)
+        assert "expires_at" in store.get_scale_record("2026-11-16")
+
+        monkeypatch.setattr(settings, "slate_retention_days", 0)
+        store.record_scale("2026-11-16", desired=0, ts=1794880000)
+        record = store.get_scale_record("2026-11-16")
+        assert "expires_at" not in record
+        assert int(record["scale_down_at"]) == 1794880000
 
 
 def test_update_game_merges_fields(store: DynamoStore):

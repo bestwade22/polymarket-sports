@@ -102,6 +102,31 @@ Parameters:
       window closes; this cron is the fallback if that path fails. 12:00 UTC
       is 07:00 ET, after the last game of the previous ET day has finished
       and its recovery sell has been placed.
+  SlateRetentionDays:
+    Type: Number
+    Default: 0
+    Description: >-
+      How long the slate is kept: the game, its trades, and the day's
+      window / scale / listener-health records. 0 keeps them forever, which
+      is what the review history wants - a slate is a couple of kilobytes,
+      so a full season costs a fraction of a cent. Set a positive number to
+      let DynamoDB's TTL delete them after that many days.
+  LogRetentionDays:
+    Type: Number
+    Default: 30
+    Description: >-
+      How long the per-game diagnostic log lines are kept. This is by far
+      the highest-volume item - every user-socket frame writes one - and it
+      is only interesting while chasing a problem, so it expires on its own
+      clock while the slate itself is kept.
+  BatchRetentionDays:
+    Type: Number
+    Default: 3
+    Description: >-
+      How long the daily batch is kept. The batch is a full duplicate of
+      the day's game metadata plus the league standings, and nothing in the
+      production code reads it, so it expires quickly rather than
+      accumulating.
 
 Conditions:
   # When BotSecretArn is set, the stack reads the credentials from that
@@ -129,7 +154,9 @@ Globals:
         LISTENER_TRAIL_MINUTES: !Ref ListenerTrailMinutes
         SPORTS_LEAGUE: nba
         POLYMARKET_SERIES_ID: "10345"
-        TTL_DAYS: "3"
+        SLATE_RETENTION_DAYS: !Ref SlateRetentionDays
+        LOG_RETENTION_DAYS: !Ref LogRetentionDays
+        BATCH_RETENTION_DAYS: !Ref BatchRetentionDays
 
 Resources:
   # --- State ---------------------------------------------------------------
@@ -507,6 +534,9 @@ Resources:
             - {Name: SPORTS_LEAGUE, Value: nba}
             - {Name: STACK_NAME, Value: !Ref AWS::StackName}
             - {Name: ECS_CLUSTER_NAME, Value: !Ref Cluster}
+            - {Name: SLATE_RETENTION_DAYS, Value: !Ref SlateRetentionDays}
+            - {Name: LOG_RETENTION_DAYS, Value: !Ref LogRetentionDays}
+            - {Name: BATCH_RETENTION_DAYS, Value: !Ref BatchRetentionDays}
           LogConfiguration:
             LogDriver: awslogs
             Options:

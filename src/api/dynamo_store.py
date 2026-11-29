@@ -11,7 +11,13 @@ One table, ``SportsBotState``, holds every piece of state the bot has:
 GSI1 is ``gsi1pk = DATE#<date>`` with ``gsi1sk = <ts>`` so that the dashboard
 can pull a whole day's games, trades and logs in one query.
 
-Every item carries ``expires_at`` (epoch seconds) for DynamoDB TTL.
+Every item carries ``expires_at`` (epoch seconds) for DynamoDB TTL, unless
+its retention class says to keep it forever - then the attribute is absent
+and DynamoDB never deletes the item.
+
+Retention is set per item class (see ``config/settings.py``): the slate
+(the game, its trades, and the day's window / scale / health records), the
+diagnostic log lines, and the daily batch.
 
 DynamoDB is the *only* store: there is no git commit and no S3 log archive.
 
@@ -122,10 +128,25 @@ class DynamoStore:
 
     # --- writes ------------------------------------------------------------
 
-    def put_item(self, item: dict[str, Any]) -> dict[str, Any]:
-        """Write an item, refreshing the TTL attribute."""
+    def put_item(
+        self, item: dict[str, Any], *, retention_days: Optional[int] = None
+    ) -> dict[str, Any]:
+        """Write an item, stamping its TTL attribute.
+
+        ``retention_days`` selects the retention class. ``None`` means the
+        default class (the slate), ``0`` means "keep forever" - the item is
+        written without ``expires_at``, so DynamoDB's TTL never removes it -
+        and a positive value expires the item that many days from now.
+
+        Every item must carry an ``expires_at`` attribute to be eligible for
+        TTL, so the stamp is set here rather than by the caller.
+        """
         payload = _clean(item)
-        payload["expires_at"] = self._ttl_timestamp()
+        expires_at = self._ttl_timestamp(retention_days)
+        if expires_at is None:
+            payload.pop("expires_at", None)
+        else:
+            payload["expires_at"] = expires_at
         self.client.put_item(
             TableName=self.table_name,
             Item={k: _serialize(v) for k, v in payload.items()},
@@ -137,7 +158,7 @@ class DynamoStore:
         payload = dict(meta)
         payload.update({"pk": game_pk(slug), "sk": META_SK})
         payload.setdefault("slug", slug)
-        return self.put_item(payload)
+        return self.put_item(payload, retention_days=settings.slate_retention_days)
 
     def update_game(self, slug: str, updates: dict[str, Any]) -> bool:
         """Update fields on a game's META item.
@@ -150,12 +171,23 @@ class DynamoStore:
         payload.pop("expires_at", None)
         if not payload:
             return True
-        payload["expires_at"] = self._ttl_timestamp()
+        expires_at = self._ttl_timestamp(settings.slate_retention_days)
+        names = {f"#{k}": k for k in payload}
+        expression = "SET " + ", ".join(f"#{k} = :{k}" for k in payload)
+        if expires_at is None:
+            # Kept forever: drop any stale expires_at left by an earlier
+            # write, otherwise DynamoDB's TTL would still delete the item.
+            expression += " REMOVE #ttl_attr"
+            names["#ttl_attr"] = "expires_at"
+        else:
+            payload["expires_at"] = expires_at
+            expression += ", #expires_at = :expires_at"
+            names["#expires_at"] = "expires_at"
         self.client.update_item(
             TableName=self.table_name,
             Key={"pk": _serialize(game_pk(slug)), "sk": _serialize(META_SK)},
-            UpdateExpression="SET " + ", ".join(f"#{k} = :{k}" for k in payload),
-            ExpressionAttributeNames={f"#{k}": k for k in payload},
+            UpdateExpression=expression,
+            ExpressionAttributeNames=names,
             ExpressionAttributeValues={f":{k}": _serialize(v) for k, v in payload.items()},
         )
         return True
@@ -177,7 +209,7 @@ class DynamoStore:
         payload["trade_id"] = tid
         payload.setdefault("slug", slug)
         self._inherit_gsi_keys(slug, payload, ts)
-        self.put_item(payload)
+        self.put_item(payload, retention_days=settings.slate_retention_days)
         return sort_key
 
     def put_log(
@@ -197,7 +229,7 @@ class DynamoStore:
         if fields:
             payload["fields"] = fields
         self._inherit_gsi_keys(slug, payload, ts)
-        self.put_item(payload)
+        self.put_item(payload, retention_days=settings.log_retention_days)
         return sort_key
 
     def _inherit_gsi_keys(self, slug: str, payload: dict[str, Any], ts: int) -> None:
@@ -219,11 +251,17 @@ class DynamoStore:
         payload.setdefault(GSI1_SK, f"{ts:012d}")
 
     def put_daily_batch(self, day: str, batch: dict[str, Any]) -> None:
-        """Write the DATE#<day>/BATCH item holding the day's snapshot."""
+        """Write the DATE#<day>/BATCH item holding the day's snapshot.
+
+        The batch is a full copy of the day's game metadata plus the league
+        standings. Nothing in the production code reads it - the dashboard
+        builds its view from the individual GAME# items - so it gets the
+        short retention class and the large items do not accumulate.
+        """
         payload = dict(batch)
         payload.update({"pk": date_pk(day), "sk": BATCH_SK})
         payload["date"] = day
-        self.put_item(payload)
+        self.put_item(payload, retention_days=settings.batch_retention_days)
 
     def put_schedule_window(self, day: str, window: dict[str, Any]) -> None:
         """Write the DATE#<day>/WINDOW item holding the listener window.
@@ -235,7 +273,7 @@ class DynamoStore:
         payload = dict(window)
         payload.update({"pk": date_pk(day), "sk": WINDOW_SK})
         payload["date"] = day
-        self.put_item(payload)
+        self.put_item(payload, retention_days=settings.slate_retention_days)
 
     def get_schedule_window(self, day: str) -> Optional[dict[str, Any]]:
         """The listener window for a date, or None when it has not been computed."""
@@ -257,7 +295,7 @@ class DynamoStore:
         payload = dict(health)
         payload.update({"pk": date_pk(day), "sk": HEALTH_SK})
         payload["date"] = day
-        self.put_item(payload)
+        self.put_item(payload, retention_days=settings.slate_retention_days)
 
     def get_listener_health(self, day: str) -> Optional[dict[str, Any]]:
         """The listener health record for a date, or None."""
@@ -288,7 +326,6 @@ class DynamoStore:
         values = {
             ":ts": _serialize(ts),
             ":desired": _serialize(int(desired)),
-            ":ttl": _serialize(self._ttl_timestamp()),
         }
         if int(desired) >= 1:
             # Only the name this expression uses may be passed in
@@ -297,18 +334,28 @@ class DynamoStore:
             # ExpressionAttributeNames unused in expressions").
             expression = (
                 "SET #up = if_not_exists(#up, :ts), "
-                "last_scale_ts = :ts, desired_count = :desired, expires_at = :ttl"
+                "last_scale_ts = :ts, desired_count = :desired"
             )
             names = {"#up": "scale_up_at"}
             condition = None
         else:
             expression = (
                 "SET #down = if_not_exists(#down, :ts), "
-                "last_scale_ts = :ts, desired_count = :desired, expires_at = :ttl"
+                "last_scale_ts = :ts, desired_count = :desired"
             )
             names = {"#up": "scale_up_at", "#down": "scale_down_at"}
             # Only record the scale-down if the listener was actually up.
             condition = "attribute_exists(#up)"
+
+        expires_at = self._ttl_timestamp(settings.slate_retention_days)
+        if expires_at is None:
+            # Kept forever: remove any stale expires_at left by an earlier
+            # write, otherwise DynamoDB's TTL would still delete the item.
+            expression += ", REMOVE #ttl_attr"
+            names["#ttl_attr"] = "expires_at"
+        else:
+            expression += ", expires_at = :ttl"
+            values[":ttl"] = _serialize(expires_at)
 
         request: dict[str, Any] = {
             "TableName": self.table_name,
@@ -489,8 +536,18 @@ class DynamoStore:
 
     # --- helpers -----------------------------------------------------------
 
-    def _ttl_timestamp(self) -> int:
-        return int(time.time()) + settings.ttl_days * 86400
+    def _ttl_timestamp(self, retention_days: Optional[int] = None) -> Optional[int]:
+        """The epoch second at which an item should be deleted.
+
+        ``retention_days`` of ``None`` uses the default (slate) class, ``0``
+        means "keep forever" and returns ``None`` - the item is then written
+        without an ``expires_at`` attribute, so DynamoDB's TTL never
+        considers it for deletion.
+        """
+        days = settings.slate_retention_days if retention_days is None else retention_days
+        if days <= 0:
+            return None
+        return int(time.time()) + days * 86400
 
     def ensure_table(self) -> None:
         """Create the table if it does not exist (local dev convenience)."""
