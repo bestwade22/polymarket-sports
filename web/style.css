@@ -70,6 +70,15 @@ button:hover { border-color: var(--accent); color: var(--accent); }
 }
 .cal-btn.wide { font-size: 12px; }
 
+/* The date input holds the HKT date the reader picks; the underlying
+   partition is keyed on the ET slate, which is derived from it. */
+.date-hint {
+  font-size: 11px;
+  color: var(--muted);
+  letter-spacing: .3px;
+  white-space: nowrap;
+}
+
 .calendar {
   position: absolute;
   top: calc(100% + 6px);

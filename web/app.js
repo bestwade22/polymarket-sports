@@ -10,9 +10,14 @@
  *   2. window.API_BASE (set by an inline script or a config.js)
  *   3. "/dashboard"  (the API Gateway path)
  *
- * All times shown are Hong Kong time (HKT). The bot's dates are ET dates,
- * but the reader is in Hong Kong, so every timestamp is rendered in HKT
- * and the date input selects an ET date.
+ * All times shown are Hong Kong time (HKT). The date picker works in HKT
+ * dates, because that is the calendar the reader is looking at. The data
+ * itself is stored under ET dates - the DynamoDB ``DATE#<day>``
+ * partitions, the ``et_date`` field and the Polymarket event slugs are all
+ * ET - so the picker converts the HKT date to the ET slate played out
+ * during it before it calls the API. A game played on the evening of
+ * 27 Nov ET tips off in the early hours of 28 Nov HKT, so picking
+ * "28 Nov" loads the ET 27 Nov slate.
  */
 
 (function () {
@@ -111,6 +116,86 @@
   function etToday() {
     // The bot's dates are ET dates, so the default date must be the ET today.
     return inZone("America/New_York", new Date(), "date");
+  }
+
+  function hktToday() {
+    // The HKT calendar date, which is what the reader thinks of as "today".
+    return inZone("Asia/Hong_Kong", new Date(), "date");
+  }
+
+  // How many hours HKT is ahead of ET on the given day. Computed from the
+  // two time zones rather than hard-coded, because the offset changes when
+  // the US moves in and out of daylight saving time.
+  function hktMinusEtHours(year, month, day) {
+    // A fixed instant, midday UTC, so the comparison is not affected by
+    // the time of day.
+    var noon = new Date(Date.UTC(year, month, day, 12));
+    var etHour = Number(inZone("America/New_York", noon, "hour"));
+    var hktHour = Number(inZone("Asia/Hong_Kong", noon, "hour"));
+    var diff = hktHour - etHour;
+    // The HKT date can be a day ahead of the ET date, which is not a plain
+    // hour difference. Normalise both to "days since the ET midnight".
+    var etDay = inZone("America/New_York", noon, "date");
+    var hktDay = inZone("Asia/Hong_Kong", noon, "date");
+    var dayShift = Math.round(
+      (Date.parse(hktDay + "T00:00:00Z") - Date.parse(etDay + "T00:00:00Z")) / 86400000
+    );
+    return diff + dayShift * 24;
+  }
+
+  // The year, month (0-based) and day of a YYYY-MM-DD string.
+  function isoParts(isoText) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoText || ""));
+    if (!m) return null;
+    return { year: Number(m[1]), month: Number(m[2]) - 1, day: Number(m[3]) };
+  }
+
+  /* --- ET <-> HKT date mapping -------------------------------------------
+   *
+   * The dashboard is read in Hong Kong but the data is stored under ET
+   * dates: DynamoDB's ``DATE#<day>`` partitions, the ``et_date`` field and
+   * the Polymarket slugs (``nba-det-orl-2026-11-27``) are all ET.
+   *
+   * A game tips off in the evening ET, which is the small hours of the
+   * next day HKT. The ET 27 Nov slate therefore plays out on 28 Nov HKT.
+   * Selecting "28 Nov" on a calendar that only understands ET dates would
+   * land on the ET 28 Nov partition and show a different (or empty) slate.
+   *
+   * So the calendar is driven by HKT dates and each HKT date is mapped to
+   * the ET date whose slate is being played out during it.
+   *
+   * The mapping needs no offset arithmetic. An HKT day begins at 16:00
+   * UTC the previous calendar day, and the ET date at that instant is
+   * exactly the ET slate played out during that HKT day. Deriving it that
+   * way keeps it correct across the US daylight-saving switch (ET is
+   * UTC-5 in winter and UTC-4 in summer) with no special cases.
+   */
+
+  // The ET date whose games are played out during the given HKT date.
+  function etDateForHkt(hktIso) {
+    var p = isoParts(hktIso);
+    if (!p) return hktIso;
+    // Midnight HKT is 16:00 UTC the previous day.
+    var hktMidnightUtc = Date.UTC(p.year, p.month, p.day, 0) - 8 * 3600000;
+    return inZone("America/New_York", new Date(hktMidnightUtc), "date");
+  }
+
+  // The HKT date during which the given ET slate is played out.
+  //
+  // This is the inverse of etDateForHkt, but it cannot be a strict
+  // inverse: an ET slate that starts in the evening ET ends in the early
+  // hours of the *next* HKT day, so it belongs to the HKT day of its
+  // tip-off, not to the HKT day of the ET date. Mapping the ET date's
+  // start-of-evening gives the HKT day the games actually run on.
+  function hktDateForEt(etIso) {
+    var p = isoParts(etIso);
+    if (!p) return etIso;
+    // 18:00 ET is around the earliest NBA tip-off, and it sits in the
+    // evening of the ET date. Take the HKT date at that moment.
+    var offsetHours = hktMinusEtHours(p.year, p.month, p.day);
+    var etEveningUtc =
+      Date.UTC(p.year, p.month, p.day, 12) + (18 - 12 + offsetHours) * 3600000;
+    return inZone("Asia/Hong_Kong", new Date(etEveningUtc), "date");
   }
 
   function inZone(timeZone, date, kind) {
@@ -425,7 +510,11 @@
   }
 
   function refresh() {
-    var date = el("date-input").value || etToday();
+    // The date input holds the HKT date the reader picked. The API and
+    // DynamoDB are keyed on the ET slate played out during that HKT day,
+    // so the ET date is derived here.
+    var hktDate = el("date-input").value || hktToday();
+    var date = etDateForHkt(hktDate);
     var url = apiBase() + "?date=" + encodeURIComponent(date);
     if (el("live-toggle").checked) url += "&live=1";
 
@@ -503,9 +592,12 @@
         renderTrades(data.trades);
         renderLogs(data.logs);
         var cfg = data.config || {};
+        // Show both dates: the HKT day the reader picked, and the ET slate
+        // it maps to (which is what the data is actually keyed on).
         setStatus(true,
           "Updated " + new Date().toLocaleTimeString() +
-          " | ET date " + data.date +
+          " | HKT " + hktDateForEt(data.date) +
+          " (ET " + data.date + ")" +
           " | drop ratio " + cfg.price_drop_ratio +
           " | " + (cfg.dry_run ? "DRY RUN" : "LIVE"));
         diag("info", "rendered ok", { url: url, status: 200, at: new Date().toLocaleTimeString() });
@@ -523,8 +615,8 @@
 
   /* --- calendar --------------------------------------------------------- */
 
-  var calMonth = null;   // "YYYY-MM" of the month on screen
-  var calAnchor = null;  // the ET date the calendar opens on
+  var calMonth = null;   // "YYYY-MM" of the HKT month on screen
+  var calAnchor = null;  // the HKT date the calendar opens on
 
   function monthLabel(ym) {
     var parts = ym.split("-");
@@ -553,6 +645,8 @@
       grid.appendChild(cell);
     });
 
+    // The calendar shows HKT dates; the selected one is the HKT date the
+    // currently loaded ET slate belongs to.
     var selected = el("date-input").value;
     for (var i = 0; i < lead; i++) {
       grid.appendChild(document.createElement("div"));
@@ -563,10 +657,12 @@
         cell.type = "button";
         cell.className = "cal-day";
         cell.textContent = String(day);
-        var iso = year + "-" + pad(month + 1) + "-" + pad(day);
-        if (iso === selected) cell.classList.add("selected");
+        var hktIso = year + "-" + pad(month + 1) + "-" + pad(day);
+        if (hktIso === selected) cell.classList.add("selected");
         cell.addEventListener("click", function () {
-          el("date-input").value = iso;
+          // The date input holds the HKT date; the ET slate it maps to is
+          // derived when the API is called.
+          el("date-input").value = hktIso;
           closeCalendar();
           refresh();
         });
@@ -576,7 +672,7 @@
   }
 
   function openCalendar() {
-    calAnchor = el("date-input").value || etToday();
+    calAnchor = el("date-input").value || hktToday();
     calMonth = calAnchor.slice(0, 7);
     el("calendar").hidden = false;
     renderCalendar();
@@ -596,7 +692,9 @@
   /* --- init ------------------------------------------------------------- */
 
   function init() {
-    el("date-input").value = etToday();
+    // The date input holds the HKT date; the ET slate it maps to is
+    // derived when the API is called.
+    el("date-input").value = hktToday();
 
     el("refresh-btn").addEventListener("click", refresh);
     el("live-toggle").addEventListener("change", refresh);
@@ -605,6 +703,9 @@
       refresh();
     });
 
+    // Prev / next step by HKT day, because that is the calendar the reader
+    // is looking at: the arrow moves to the next evening's slate, which in
+    // HKT is the next morning.
     el("date-prev").addEventListener("click", function () {
       el("date-input").value = shiftDays(el("date-input").value, -1);
       refresh();
@@ -614,7 +715,7 @@
       refresh();
     });
     el("date-today").addEventListener("click", function () {
-      el("date-input").value = etToday();
+      el("date-input").value = hktToday();
       refresh();
     });
 

@@ -6,6 +6,11 @@ credentials - it calls this through API Gateway.
 Query parameters:
     ``date``   - the ET date, YYYY-MM-DD. Defaults to today.
     ``live``   - ``1`` to fetch live CLOB prices for mark-to-market.
+
+The ``date`` is an **ET** date because that is what the DynamoDB
+``DATE#<day>`` partitions and the Polymarket event slugs are keyed on. The
+dashboard's date picker works in HKT and converts before it calls the API,
+so the two never disagree.
 """
 
 import json
