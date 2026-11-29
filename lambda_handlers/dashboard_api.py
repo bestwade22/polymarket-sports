@@ -66,7 +66,7 @@ def fetch_live_prices(games: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
 def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
     configure_logging()
     logger.info("JOB START dashboard-api")
-    
+
     try:
         apply_secrets()
         logger.info("dashboard-api: secrets loaded")
@@ -79,6 +79,17 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
     params = _query_params(event or {})
     day = _parse_date(params.get("date"))
     logger.info("dashboard-api: date=%s live=%s", day, params.get("live"))
+    # The request id ties this log line to the CloudWatch X-Amzn-RequestId
+    # header, so a browser-side error can be matched to a single
+    # invocation.
+    request_id = getattr(context, "aws_request_id", None)
+    logger.info(
+        "dashboard-api: request_id=%s method=%s path=%s params=%s",
+        request_id,
+        (event or {}).get("httpMethod") or (event or {}).get("requestContext", {}).get("http", {}).get("method"),
+        (event or {}).get("path") or (event or {}).get("rawPath"),
+        sorted(params.keys()),
+    )
 
     try:
         logger.info("dashboard-api: building for %s", day)
@@ -113,5 +124,6 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
     else:
         logger.info("dashboard-api: skipped live prices (not requested)")
 
+    logger.info("dashboard-api: response size=%d bytes", len(json.dumps(payload, default=str)))
     logger.info("JOB END dashboard-api ok")
     return _response(200, payload)

@@ -130,6 +130,30 @@
       <h2>Activity log</h2>
       <div class="log" id="log"></div>
     </section>
+
+    <!-- Diagnostics: shows exactly what the browser asked for and what came
+         back, so a failure can be diagnosed without opening dev tools. -->
+    <section class="panel diag-panel">
+      <h2>
+        Diagnostics
+        <button type="button" id="diag-toggle" class="cal-btn wide">Hide</button>
+      </h2>
+      <div class="diag-grid" id="diag-grid">
+        <div class="stat">
+          <span class="stat-label">Last request URL</span>
+          <span class="stat-value small" id="diag-url">-</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">HTTP status</span>
+          <span class="stat-value" id="diag-status">-</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Last attempt (local)</span>
+          <span class="stat-value" id="diag-time">-</span>
+        </div>
+      </div>
+      <div class="diag-log" id="diag-log"></div>
+    </section>
   </main>
 
   <footer>

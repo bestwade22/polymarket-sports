@@ -20,6 +20,86 @@
 
   var REFRESH_MS = 20000;
 
+  /* --- diagnostics ------------------------------------------------------
+   *
+   * Every step of the fetch/render lifecycle is recorded here. The entries
+   * are shown on the page (Diagnostics panel) and mirrored to the browser
+   * console, so a failure can be diagnosed from either place without
+   * having to reproduce it in dev tools.
+   */
+
+  var diagEntries = [];
+
+  function diagStamp() {
+    var d = new Date();
+    return d.toTimeString().slice(0, 8) + "." +
+      String(d.getMilliseconds()).padStart(3, "0");
+  }
+
+  function diag(level, message, detail) {
+    var entry = {
+      ts: diagStamp(),
+      level: level,
+      message: String(message),
+      detail: detail === undefined ? null : detail
+    };
+    diagEntries.push(entry);
+    if (diagEntries.length > 200) diagEntries.shift();
+
+    if (level === "error") {
+      console.error("[dashboard]", entry.message, entry.detail || "");
+    } else if (level === "warn") {
+      console.warn("[dashboard]", entry.message, entry.detail || "");
+    } else {
+      console.log("[dashboard]", entry.message, entry.detail || "");
+    }
+
+    renderDiag();
+  }
+
+  function renderDiag() {
+    var grid = el("diag-grid");
+    var box = el("diag-log");
+    if (!grid || !box) return;
+
+    var last = diagEntries[diagEntries.length - 1];
+    var url = el("diag-url");
+    if (url) url.textContent = last && last.detail && last.detail.url
+      ? last.detail.url : "-";
+
+    var status = el("diag-status");
+    if (status) {
+      var st = last && last.detail && last.detail.status;
+      status.textContent = st ? st : "-";
+      status.className = "stat-value" + (st === 200 ? " ok" : (st ? " neg" : ""));
+    }
+
+    var when = el("diag-time");
+    if (when) {
+      var t = last && last.detail && last.detail.at;
+      when.textContent = t ? t : "-";
+    }
+
+    box.innerHTML = "";
+    diagEntries.slice().reverse().forEach(function (e) {
+      var row = document.createElement("div");
+      row.className = "log-row diag-" + e.level;
+      var detail = "";
+      if (e.detail) {
+        try {
+          detail = " " + (typeof e.detail === "string" ? e.detail : JSON.stringify(e.detail));
+        } catch (err) {
+          detail = " " + String(e.detail);
+        }
+      }
+      row.innerHTML =
+        '<span class="log-time">' + escapeHtml(e.ts) + "</span>" +
+        "<span>" + escapeHtml(e.level.toUpperCase()) + "</span>" +
+        "<span>" + escapeHtml(e.message) + escapeHtml(detail) + "</span>";
+      box.appendChild(row);
+    });
+  }
+
   function apiBase() {
     var params = new URLSearchParams(window.location.search);
     var fromQuery = params.get("api");
@@ -349,19 +429,74 @@
     var url = apiBase() + "?date=" + encodeURIComponent(date);
     if (el("live-toggle").checked) url += "&live=1";
 
+    var startedAt = new Date().toLocaleTimeString();
+    diag("info", "GET " + url, { url: url, at: startedAt });
+
     fetch(url)
       .then(function (r) {
-        return r.json().catch(function () { return {}; }).then(function (body) {
-          if (!r.ok) {
-            // The API puts the reason in the body. Showing it turns a
-            // bare "HTTP 500" into something actionable.
-            var detail = body && body.error ? body.error : "HTTP " + r.status;
-            throw new Error(detail);
+        diag("info", "response " + r.status + " " + (r.statusText || ""), {
+          url: url,
+          status: r.status,
+          at: new Date().toLocaleTimeString()
+        });
+        // The headers show who actually answered: x-amzn-RequestId is set
+        // by API Gateway, x-cache by CloudFront. A CloudFront-generated
+        // error has neither.
+        var hdr = {};
+        try {
+          r.headers.forEach(function (value, key) { hdr[key] = value; });
+        } catch (e) {
+          hdr = { error: "could not read headers: " + e.message };
+        }
+        diag("info", "headers: " + JSON.stringify(hdr), {
+          url: url,
+          status: r.status,
+          at: new Date().toLocaleTimeString()
+        });
+        // Read the body as text first, so a non-JSON error page (an
+        // API Gateway or CloudFront error page) is still visible.
+        return r.text().then(function (text) {
+          diag("info", "body received, " + text.length + " bytes", {
+            url: url,
+            status: r.status,
+            at: new Date().toLocaleTimeString()
+          });
+          var body = {};
+          try {
+            body = text ? JSON.parse(text) : {};
+          } catch (e) {
+            diag("error", "response body is not valid JSON: " + e.message, {
+              url: url,
+              status: r.status,
+              at: new Date().toLocaleTimeString(),
+              body: text.slice(0, 500)
+            });
           }
-          return body;
+          return { ok: r.ok, status: r.status, body: body, text: text };
         });
       })
+      .then(function (res) {
+        if (!res.ok) {
+          // The API puts the reason in the body. Showing it turns a
+          // bare "HTTP 500" into something actionable.
+          var detail = res.body && res.body.error ? res.body.error : "HTTP " + res.status;
+          diag("error", "API returned " + res.status + ": " + detail, {
+            url: url,
+            status: res.status,
+            at: new Date().toLocaleTimeString(),
+            body: res.text.slice(0, 500)
+          });
+          throw new Error(detail);
+        }
+        diag("info", "payload keys: " + Object.keys(res.body || {}).join(", "), {
+          url: url,
+          status: res.status,
+          at: new Date().toLocaleTimeString()
+        });
+        return res.body;
+      })
       .then(function (data) {
+        diag("info", "rendering dashboard", { url: url, status: 200, at: new Date().toLocaleTimeString() });
         renderSummary(data.summary);
         renderListener(data.listener);
         renderGames(data.games);
@@ -373,9 +508,16 @@
           " | ET date " + data.date +
           " | drop ratio " + cfg.price_drop_ratio +
           " | " + (cfg.dry_run ? "DRY RUN" : "LIVE"));
+        diag("info", "rendered ok", { url: url, status: 200, at: new Date().toLocaleTimeString() });
       })
       .catch(function (err) {
-        setStatus(false, "Failed to load: " + err.message);
+        var message = err && err.message ? err.message : String(err);
+        diag("error", "load failed: " + message, {
+          url: url,
+          at: new Date().toLocaleTimeString(),
+          stack: err && err.stack ? String(err.stack).split("\n").slice(0, 4).join(" | ") : null
+        });
+        setStatus(false, "Failed to load: " + message);
       });
   }
 
@@ -485,6 +627,15 @@
     document.addEventListener("click", function (ev) {
       var picker = document.querySelector(".date-picker");
       if (picker && !picker.contains(ev.target)) closeCalendar();
+    });
+
+    el("diag-toggle").addEventListener("click", function () {
+      var panel = el("diag-log");
+      var grid = el("diag-grid");
+      var hidden = !panel.hidden;
+      panel.hidden = hidden;
+      grid.hidden = hidden;
+      this.textContent = hidden ? "Show" : "Hide";
     });
 
     refresh();
