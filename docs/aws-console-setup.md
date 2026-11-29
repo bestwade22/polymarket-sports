@@ -103,11 +103,18 @@ arn:aws:iam::ACCOUNT_ID:role/github-polymarket-sports-deploy
 3. **Review policy** -> name: `github-polymarket-sports-deploy-policy` ->
    **Create policy**
 
-> **Re-apply after every change to the policy file.** This file is the
-> source of truth for the role's permissions, but editing it in the repo
-> does nothing until it is pasted into the console again. If a deploy
-> fails with `AccessDenied` for a service that the policy file already
-> covers, the role in AWS is out of date — re-paste it.
+> **The deploy re-applies this policy itself.** The workflow runs a
+> "Sync the deploy role's own permissions" step before `sam deploy`, which
+> calls `aws iam put-role-policy` with the contents of this file. The role
+> already holds `iam:PutRolePolicy` on `*`, so it can update its own
+> permissions. This means a change to the policy file reaches the live role
+> on the next deploy — no manual console step.
+>
+> The first run still needs the policy pasted in by hand, because until
+> the role has `iam:PutRolePolicy` it cannot sync itself. If a deploy
+> fails with `AccessDenied` for a service the policy file already covers,
+> the role in AWS is out of date and the console step above needs
+> repeating.
 
 This policy is the `polymarket-trader` one plus the permissions this stack
 needs and that stack does not:
@@ -119,7 +126,7 @@ needs and that stack does not:
 | `sqs:*` | The trade queue and its dead-letter queue |
 | `dynamodb:*` | The `SportsBotState` table |
 | `events:*` | The EventBridge rules that trigger the scheduled Lambdas |
-| `cloudfront:*` | The dashboard distribution, OAC and origin request policy |
+| `cloudfront:*` | The dashboard distribution, OAC, origin request policy and the static cache policy |
 | `apigateway:GET/POST/PUT/PATCH/DELETE` | The dashboard REST API — `execute-api:*` only covers invoking the API, not creating it |
 | `lambda:CreateEventSourceMapping` | The SQS → trade worker event source mapping |
 | `execute-api:*` | The dashboard API |

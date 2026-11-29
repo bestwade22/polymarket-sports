@@ -57,6 +57,46 @@ jobs:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION || 'ap-east-1' }}
 
+      # The deploy role's inline policy lives in
+      # infrastructure/iam/github-deploy-policy.json, and the repo copy is
+      # the source of truth. Editing it in the repo does nothing until it
+      # reaches the role in AWS, so a template that needs a permission the
+      # role does not have yet fails the deploy with AccessDenied and the
+      # stack rolls back - for example the AWS::CloudFront::CachePolicy
+      # creation on 2026-11-26/28/29.
+      #
+      # The role already holds iam:PutRolePolicy on "*", so it can sync its
+      # own permissions from the repo file before deploying. That makes the
+      # policy file self-applying and removes the manual console step.
+      #
+      # A failure here is not fatal: the deploy may still succeed with the
+      # permissions the role already has. It is only fatal if the deploy
+      # later needs something the role is missing.
+      - name: Sync the deploy role's own permissions
+        continue-on-error: true
+        env:
+          ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ROLE_ARN}" ]; then
+            echo "AWS_DEPLOY_ROLE_ARN is not set - skipping the permission sync."
+            exit 0
+          fi
+
+          ROLE_NAME="${ROLE_ARN##*/}"
+          POLICY_FILE="infrastructure/iam/github-deploy-policy.json"
+          POLICY_NAME="github-polymarket-sports-deploy-policy"
+
+          echo "Syncing permissions for role ${ROLE_NAME} from ${POLICY_FILE}"
+          aws iam put-role-policy \
+            --role-name "$ROLE_NAME" \
+            --policy-name "$POLICY_NAME" \
+            --policy-document "file://${POLICY_FILE}"
+
+          echo "Policy attached. Current inline policies:"
+          aws iam list-role-policies \
+            --role-name "$ROLE_NAME" --query 'PolicyNames' --output text
+
       # The configure-aws-credentials action reports every OIDC failure
       # as "Not authorized to perform sts:AssumeRoleWithWebIdentity".
       # Calling STS directly surfaces the real error, which distinguishes

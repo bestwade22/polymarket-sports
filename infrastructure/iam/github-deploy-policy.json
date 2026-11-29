@@ -354,7 +354,13 @@
         "cloudfront:GetOriginRequestPolicyConfig",
         "cloudfront:UpdateOriginRequestPolicy",
         "cloudfront:DeleteOriginRequestPolicy",
-        "cloudfront:ListOriginRequestPolicies"
+        "cloudfront:ListOriginRequestPolicies",
+        "cloudfront:CreateCachePolicy",
+        "cloudfront:GetCachePolicy",
+        "cloudfront:GetCachePolicyConfig",
+        "cloudfront:UpdateCachePolicy",
+        "cloudfront:DeleteCachePolicy",
+        "cloudfront:ListDistributionsByCachePolicyId"
       ],
       "Resource": "*"
     },
