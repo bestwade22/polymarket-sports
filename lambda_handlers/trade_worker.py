@@ -65,7 +65,5 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         "processed": processed,
         "failed": failed,
         "batchItemFailures": batch_item_failures,
-    }
-        "batchItemFailures": batch_item_failures,
         "results": results,
     }

@@ -180,7 +180,7 @@ def _safe_read(read) -> Optional[dict[str, Any]]:
     try:
         return read()
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Could not read the listener state: %s", exc)
+        logger.warning("dashboard: could not read the listener state: %s", exc)
         return None
 
 
@@ -205,7 +205,7 @@ def listener_health_view(
     try:
         return _listener_health_view(health, scale, window)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Could not build the listener health view: %s", exc)
+        logger.warning("dashboard: could not build the listener health view: %s", exc)
         return {
             "state": "unknown",
             "messages": [],
@@ -375,5 +375,5 @@ def export_dashboard(
     EXPORT_DIR.mkdir(parents=True, exist_ok=True)
     path = EXPORT_DIR / f"dashboard_{day}.json"
     path.write_text(json.dumps(payload, indent=2, default=str))
-    logger.info("Dashboard export written to %s", path)
+    logger.info("dashboard: export written to %s", path)
     return path

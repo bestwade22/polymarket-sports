@@ -106,14 +106,14 @@ def set_desired_count(desired: int, *, client=None) -> bool:
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning(
-            "Could not set desired count %d for %s/%s: %s",
+            "scale: could not set desired count %d for %s/%s: %s",
             desired,
             cluster,
             service,
             exc,
         )
         return False
-    logger.info("Listener %s/%s desired count set to %d", cluster, service, desired)
+    logger.info("scale: desired count set to %d for %s/%s", desired, cluster, service)
     return True
 
 
@@ -126,11 +126,11 @@ def current_desired_count(*, client=None) -> Optional[int]:
             services=[get_service_name()],
         )
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Could not describe the listener service: %s", exc)
+        logger.warning("scale: could not describe the listener service: %s", exc)
         return None
     services = resp.get("services") or []
     if not services:
-        logger.warning("The listener service does not exist")
+        logger.warning("scale: the listener service does not exist")
         return None
     return int(services[0].get("desiredCount") or 0)
 
@@ -160,7 +160,7 @@ def resolve_window(
         if item.get("sk") == "META" and item.get("start_ts")
     ]
     if not games:
-        logger.info("No games stored for %s; cannot derive a listener window", day)
+        logger.info("scale: no games stored for %s; cannot derive a listener window", day)
         return None
 
     window = compute_window(
@@ -194,7 +194,7 @@ def record_scale(
     try:
         store.record_scale(day, desired=desired, ts=now_ts)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Could not record the scale time for %s: %s", day, exc)
+        logger.warning("scale: could not record the scale time for %s: %s", day, exc)
 
 
 def run_scale_job(
@@ -306,7 +306,7 @@ def delete_window_schedules(day: Optional[str] = None, *, client=None) -> int:
             scheduler.delete_schedule(Name=name)
             deleted += 1
         except Exception as exc:  # noqa: BLE001
-            logger.debug("No schedule %s to delete: %s", name, exc)
+            logger.debug("scale: no schedule %s to delete: %s", name, exc)
     return deleted
 
 
@@ -363,10 +363,10 @@ def schedule_window_schedules(
                 },
             )
         except Exception as exc:  # noqa: BLE001
-            logger.warning("Could not create the %s schedule: %s", name, exc)
+            logger.warning("scale: could not create the %s schedule: %s", name, exc)
             continue
         created.append(name)
-        logger.info("Created schedule %s for %s (desired count %d)", name, expression, desired)
+        logger.info("scale: created schedule %s for %s (desired count %d)", name, expression, desired)
 
     return created
 

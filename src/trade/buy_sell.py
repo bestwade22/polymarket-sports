@@ -168,7 +168,7 @@ class TradeWorker:
         if not passed:
             base["reason"] = reason
             self._log(slug, "trade skipped", base)
-            logger.info("Trade skipped for %s: %s", slug, reason)
+            logger.info("trade-worker: trade skipped for %s: %s", slug, reason)
             return base
 
         # Refresh the live book: the tick that fired the trigger may be stale.
@@ -212,7 +212,7 @@ class TradeWorker:
             base["status"] = "buy_unfilled"
             self._record_trade(slug, base, game)
             self._log(slug, "buy did not fill", base)
-            logger.warning("Buy order for %s did not fill", slug)
+            logger.warning("trade-worker: buy order for %s did not fill", slug)
             return base
 
         # --- recovery sell ------------------------------------------------
@@ -247,7 +247,7 @@ class TradeWorker:
         self._record_trade(slug, base, game)
         self._log(slug, "trade executed", base)
         logger.warning(
-            "Trade executed for %s: bought %s shares of %s at %s, recovery sell at %s",
+            "trade-worker: trade executed for %s: bought %s shares of %s at %s, recovery sell at %s",
             slug,
             filled_size,
             team,
@@ -260,7 +260,7 @@ class TradeWorker:
 
             notify_trade(base)
         except Exception:
-            logger.exception("Telegram trade notification failed")
+            logger.exception("trade-worker: telegram trade notification failed")
 
         return base
 
@@ -361,7 +361,7 @@ class TradeWorker:
         try:
             self.store.put_log(slug, message, fields)
         except Exception:
-            logger.exception("Failed to write log for %s", slug)
+            logger.exception("trade-worker: failed to write log for %s", slug)
 
     # --- SQS ---------------------------------------------------------------
 
@@ -376,17 +376,17 @@ class TradeWorker:
         """Process at most one SQS message."""
         messages = self.queue.receive(max_messages=1, wait_seconds=wait_seconds)
         if not messages:
-            logger.info("No SQS messages to process")
+            logger.info("trade-worker: no SQS messages to process")
             return None
 
         entry = messages[0]
         body = entry["body"]
-        logger.info("Processing SQS message %s: %s", entry["message_id"], body.get("type"))
+        logger.info("trade-worker: processing SQS message %s: %s", entry["message_id"], body.get("type"))
 
         try:
             result = self.handle_message(body)
         except Exception as exc:  # noqa: BLE001
-            logger.exception("Trade worker failed on message %s", entry["message_id"])
+            logger.exception("trade-worker: trade worker failed on message %s", entry["message_id"])
             # Do not delete the message so SQS redrives it.
             raise
 
@@ -395,14 +395,14 @@ class TradeWorker:
 
     def run_loop(self, *, wait_seconds: int = 10) -> None:
         """Poll SQS continuously."""
-        logger.info("Trade worker started (loop mode)")
+        logger.info("trade-worker: trade worker started (loop mode)")
         while True:
             try:
                 self.run_once(wait_seconds=wait_seconds)
             except KeyboardInterrupt:
                 raise
             except Exception:  # noqa: BLE001
-                logger.exception("Trade worker iteration failed; continuing")
+                logger.exception("trade-worker: trade worker iteration failed; continuing")
 
 
 def run_trade_worker(

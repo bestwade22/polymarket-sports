@@ -165,10 +165,27 @@ def test_the_heartbeat_reports_the_armed_games_and_the_bids(caplog):
     with caplog.at_level("INFO"):
         listener.log_heartbeat()
 
-    assert "Heartbeat" in caplog.text
-    assert "1 armed game(s)" in caplog.text
+    assert "heartbeat" in caplog.text
+    assert "armed=1" in caplog.text
     assert "76ers" in caplog.text
     assert "0.5000" in caplog.text
+
+
+def test_the_heartbeat_splits_one_line_per_game(caplog):
+    # One line per event: a single line carrying every game's prices turns
+    # into an unreadable paragraph once CloudWatch merges the stream.
+    listener, store, queue = _listener()
+    _push_bid(listener, "token-phi", "0.50")
+
+    with caplog.at_level("INFO"):
+        listener.log_heartbeat()
+
+    lines = [r.getMessage() for r in caplog.records]
+    summary = [line for line in lines if "heartbeat armed=" in line]
+    per_game = [line for line in lines if "heartbeat game=" in line]
+    assert len(summary) == 1
+    assert len(per_game) == 1
+    assert "nba-phi-bkn-2026-11-16" in per_game[0]
 
 
 def test_a_missing_price_is_reported_as_a_dash(caplog: pytest.LogCaptureFixture):

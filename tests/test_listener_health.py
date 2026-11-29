@@ -82,7 +82,7 @@ class TestListenerHealthRecord:
         assert day == "2026-11-27"
         assert health["state"] == "running"
         assert health["last_heartbeat_ts"] > 0
-        assert "Heartbeat" in health["last_message"]
+        assert "heartbeat" in health["last_message"]
 
     def test_the_health_record_keeps_the_recent_messages(self) -> None:
         store = FakeStore()
@@ -116,6 +116,61 @@ class TestListenerHealthRecord:
         _day, health = store.health_writes[-1]
         assert health["state"] == "stopped"
         assert health["last_message"] == "Listener window has closed"
+
+
+class TestListenerWindowLogging:
+    """The listener states the window it is running in."""
+
+    def test_the_window_is_logged_with_its_state(self, caplog) -> None:
+        now = int(time.time())
+        store = FakeStore(
+            window={"start_ts": now - 600, "end_ts": now + 600, "game_count": 11}
+        )
+        listener = _listener(store)
+
+        with caplog.at_level("INFO"):
+            listener.log_window()
+
+        text = caplog.text
+        assert "window start=" in text
+        assert "state=OPEN" in text
+        assert "games=11" in text
+
+    def test_a_closed_window_is_logged_as_closed(self, caplog) -> None:
+        now = int(time.time())
+        store = FakeStore(
+            window={"start_ts": now - 7200, "end_ts": now - 60, "game_count": 11}
+        )
+        listener = _listener(store)
+
+        with caplog.at_level("INFO"):
+            listener.log_window()
+
+        assert "state=CLOSED" in caplog.text
+
+    def test_a_missing_window_is_reported_as_unbounded(self, caplog) -> None:
+        listener = _listener(FakeStore())
+
+        with caplog.at_level("INFO"):
+            listener.log_window()
+
+        assert "no window" in caplog.text
+
+    def test_in_window_is_true_inside_the_window(self) -> None:
+        now = int(time.time())
+        store = FakeStore(window={"start_ts": now - 600, "end_ts": now + 600})
+        listener = _listener(store)
+        assert listener.in_window() is True
+
+    def test_in_window_is_false_outside_the_window(self) -> None:
+        now = int(time.time())
+        store = FakeStore(window={"start_ts": now - 7200, "end_ts": now - 60})
+        listener = _listener(store)
+        assert listener.in_window() is False
+
+    def test_in_window_is_false_when_there_is_no_window(self) -> None:
+        listener = _listener(FakeStore())
+        assert listener.in_window() is False
 
 
 class TestListenerHealthView:

@@ -29,8 +29,14 @@ line per event, no banners.**
 | `trade-worker: ...` | A step of the SQS worker |
 | `snapshot-price: ...` | A step of the snapshot job |
 | `dashboard-api: ...` | A step of the dashboard API |
+| `listener: ...` | A step of the Fargate listener |
 | `WARNING` | Something degraded but the job continued |
 | `ERROR` | The step failed; the exception follows |
+
+Every job prefixes its log lines with its own name, so a line can be
+traced to the job that wrote it without knowing which log group it came
+from. The shared API clients (`src/api/*`) do not: they are called by
+several jobs, so a job prefix there would be a guess.
 
 ## The Daily Fetch Steps
 
@@ -59,27 +65,94 @@ line per event, no banners.**
 | `trade-worker: message ... FAILED` | Malformed SQS message or stale game state | The message is redriven; check the exception detail. |
 | `dashboard-api: FAILED building dashboard` | DynamoDB query failed | Check the GSI1 IAM grant on `LambdaRole`. |
 
+## The Log Groups
+
+The listener is **not** a Lambda - it is a Fargate task, so its logs are in a
+different log group from every other job:
+
+| Log group | What runs in it |
+|-----------|-----------------|
+| `/aws/lambda/polymarket-sports-fetch-daily` | the daily fetch |
+| `/aws/lambda/polymarket-sports-snapshot-price` | the pre-game snapshot |
+| `/aws/lambda/polymarket-sports-trade-worker` | the SQS trade worker |
+| `/aws/lambda/polymarket-sports-scale-listener` | the scale job |
+| `/aws/lambda/polymarket-sports-dashboard-api` | the dashboard API |
+| `/aws/ecs/polymarket-sports/listener` | **the listener (Fargate)** |
+
+The listener's log group is empty until the task actually starts, which is
+itself a signal: no events means the listener never scaled up (see the
+scale job's logs) rather than that it ran and said nothing.
+
+## "Did the listener fire inside its window?"
+
+This is the question the listener's own log answers. Three lines, in order:
+
+```
+listener: window start=2026-11-27T23:20:00+00:00 end=2026-11-28T04:00:00+00:00 state=OPEN games=11 remaining=2400s
+listener: TRIGGER fired for nba-det-orl-2026-11-27: Detroit Pistons at 0.3100 (pre-game 0.6200, threshold 0.3100)
+listener: TRIGGER window in_window=True now=2026-11-27T23:31:12+00:00
+```
+* `listener: window ...` - the planned window, its state (`OPEN` /
+  `CLOSED`), and how much of it was left. Logged once at start-up and
+  again on every poll.
+* `listener: TRIGGER fired for <slug>` - the trigger itself: the price, the
+  pre-game mid and the threshold it broke.
+* `listener: TRIGGER window in_window=True` - **the answer to the
+  question.** It states whether the trigger fired while the listener was
+  supposed to be up, so it never has to be inferred by correlating
+  timestamps.
+
+`in_window=False` on a trigger means the listener was up but outside the
+window the daily fetch derived - worth investigating, because the window
+is what the scale-up schedule is built from.
+
+The heartbeat says the same thing for the idle case - one summary line plus
+one line per game:
+
+```
+listener: heartbeat armed=11 tokens=22
+listener: heartbeat game=nba-det-orl-2026-11-27 team=Detroit Pistons bid=0.4400 low=0.4400
+```
+
+One line per event on purpose: a single line carrying every game's prices
+becomes an unreadable paragraph once CloudWatch merges the stdout stream.
+
 ## Checking Logs
 
 ### In the console
 
-CloudWatch -> Log groups -> `ap-east-1` -> `/aws/lambda/polymarket-sports-*`.
+CloudWatch -> Log groups -> `ap-east-1`. The Lambda jobs are under
+`/aws/lambda/polymarket-sports-*`; the listener is under
+`/aws/ecs/polymarket-sports/listener`.
 
 Useful filter patterns:
 
-| Pattern | Finds |
-|---------|-------|
-| `ERROR` | Failed steps, with the traceback |
-| `"JOB START"` | Every invocation of every job |
-| `"JOB END"` | Invocations that finished cleanly |
-| `"fetch: G"` | The listener window for each day |
-| `"scale:"` | The scale decisions every 5 minutes |
+| Pattern | Log group | Finds |
+|---------|-----------|-------|
+| `ERROR` | any | Failed steps, with the traceback |
+| `"JOB START"` | Lambda | Every invocation of every job |
+| `"JOB END"` | Lambda | Invocations that finished cleanly |
+| `"fetch: G"` | fetch-daily | The listener window for each day |
+| `"scale:"` | scale-listener | The scale decisions every 5 minutes |
+| `"listener: window"` | ecs/listener | The window the listener is running in |
+| `"listener: TRIGGER"` | ecs/listener | Every trigger, with its in-window state |
+| `"listener: heartbeat"` | ecs/listener | The liveness check, one line per game |
 
 ### From the CLI
 
 ```bash
 # Tail the daily fetch
 aws logs tail /aws/lambda/polymarket-sports-fetch-daily --follow --region ap-east-1
+
+# Tail the listener (the Fargate task)
+aws logs tail /aws/ecs/polymarket-sports/listener --follow --region ap-east-1
+
+# Every trigger, with its in-window state
+aws logs filter-log-events \
+  --log-group-name /aws/ecs/polymarket-sports/listener \
+  --filter-pattern '"listener: TRIGGER"' \
+  --start-time $(( $(date +%s) - 86400 ))000 \
+  --region ap-east-1
 
 # Errors in the last 2 hours
 aws logs filter-log-events \

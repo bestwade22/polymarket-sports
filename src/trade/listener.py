@@ -125,14 +125,14 @@ class MarketSocket:
         if self._ws is None:
             return
         await self._ws.send(build_market_subscribe_frame(self.token_ids))
-        logger.info("Re-subscribed to %d token(s)", len(self.token_ids))
+        logger.info("listener: re-subscribed to %d token(s)", len(self.token_ids))
 
     async def connect(self):
         self._ws = await websockets.connect(self.url)
         await self._ws.send(build_market_subscribe_frame(self.token_ids))
         self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
         logger.info(
-            "Market socket connected, subscribed to %d token(s)", len(self.token_ids)
+            "listener: market socket connected, subscribed to %d token(s)", len(self.token_ids)
         )
         return self._ws
 
@@ -150,7 +150,7 @@ class MarketSocket:
                 try:
                     await self._ws.send("PING")
                 except Exception as exc:  # noqa: BLE001 - socket is going away
-                    logger.debug("Heartbeat send failed: %s", exc)
+                    logger.debug("listener: heartbeat send failed: %s", exc)
                     return
         except asyncio.CancelledError:
             raise
@@ -181,7 +181,7 @@ class SportsSocket:
 
     async def connect(self):
         self._ws = await websockets.connect(self.url)
-        logger.info("Sports socket connected (optional feed)")
+        logger.info("listener: sports socket connected (optional feed)")
         return self._ws
 
     async def close(self) -> None:
@@ -205,7 +205,7 @@ class UserSocket:
     async def connect(self, api_key: str, secret: str, passphrase: str):
         self._ws = await websockets.connect(self.url)
         await self._ws.send(build_user_auth_frame(api_key, secret, passphrase))
-        logger.info("User socket connected")
+        logger.info("listener: user socket connected")
         return self._ws
 
     async def close(self) -> None:
@@ -272,7 +272,7 @@ class Listener:
         ]
         self.games = games
         self.scores.track_games(games)
-        logger.info("Loaded %d armed game(s)", len(games))
+        logger.info("listener: loaded %d armed game(s)", len(games))
         return games
 
     def token_ids(self) -> list[str]:
@@ -299,7 +299,7 @@ class Listener:
         try:
             scores = self.nba.fetch_live_score(settings.sports_league)
         except Exception as exc:  # noqa: BLE001
-            logger.warning("REST score refresh failed: %s", exc)
+            logger.warning("listener: REST score refresh failed: %s", exc)
             return 0
         if not scores:
             return 0
@@ -327,12 +327,12 @@ class Listener:
             try:
                 live = await asyncio.to_thread(self.clob.get_bid_ask, token_id)
             except Exception as exc:  # noqa: BLE001
-                logger.warning("Price re-sync failed for %s: %s", token_id, exc)
+                logger.warning("listener: price re-sync failed for %s: %s", token_id, exc)
                 continue
             self.books.set_top_of_book(
                 token_id, live.get("best_bid"), live.get("best_ask")
             )
-        logger.info("Re-synced %d token(s) from the CLOB REST book", len(tokens))
+        logger.info("listener: re-synced %d token(s) from the CLOB REST book", len(tokens))
         for token_id in tokens:
             await self.evaluate_token(token_id)
         return tokens
@@ -381,7 +381,7 @@ class Listener:
         self._lowest_dirty.add(slug)
 
         logger.info(
-            "Lowest bid for %s (%s): %.4f",
+            "listener: lowest bid for %s (%s): %.4f",
             slug,
             game.get("monitored_team"),
             price,
@@ -413,9 +413,9 @@ class Listener:
                 written += 1
                 self._lowest_dirty.discard(slug)
             except Exception as exc:  # noqa: BLE001
-                logger.warning("Could not write the lowest bid for %s: %s", slug, exc)
+                logger.warning("listener: could not write the lowest bid for %s: %s", slug, exc)
         if written:
-            logger.info("Wrote the lowest bid for %d game(s)", written)
+            logger.info("listener: wrote the lowest bid for %d game(s)", written)
         return written
 
     async def handle_market_frame(self, raw: str) -> None:
@@ -427,7 +427,7 @@ class Listener:
         try:
             payload = json.loads(raw)
         except (TypeError, ValueError):
-            logger.debug("Unparseable market frame: %s", raw[:120])
+            logger.debug("listener: unparseable market frame: %s", raw[:120])
             return
 
         # The initial subscribe snapshot arrives as a JSON **array** of book
@@ -453,9 +453,9 @@ class Listener:
             # Trade prints do not change the book; nothing to evaluate.
             return
         elif event_type == "tick_size_change":
-            logger.info("Tick size changed: %s", payload.get("new_tick_size"))
+            logger.info("listener: tick size changed: %s", payload.get("new_tick_size"))
         else:
-            logger.debug("Unhandled market event type: %s", event_type)
+            logger.debug("listener: unhandled market event type: %s", event_type)
 
     async def evaluate_token(self, token_id: str) -> None:
         """Evaluate the trigger rule for the team owning this token."""
@@ -482,7 +482,7 @@ class Listener:
         decision = self.build_decision(game, team, best_bid, best_ask)
         if not decision.fired:
             logger.debug(
-                "Trigger not fired for %s (%s): %s",
+                "listener: trigger not fired for %s (%s): %s",
                 slug,
                 team,
                 decision.reason,
@@ -552,12 +552,12 @@ class Listener:
         try:
             claimed = self.store.claim_trigger(slug)
         except Exception as exc:  # noqa: BLE001
-            logger.exception("Failed to claim trigger for %s: %s", slug, exc)
+            logger.exception("listener: failed to claim trigger for %s: %s", slug, exc)
             self._claimed.discard(slug)
             return
 
         if not claimed:
-            logger.info("Trigger for %s was already claimed by another worker", slug)
+            logger.info("listener: trigger for %s was already claimed by another worker", slug)
             return
 
         message = {
@@ -581,7 +581,7 @@ class Listener:
         try:
             self.queue.publish_trigger(message)
         except Exception as exc:  # noqa: BLE001
-            logger.exception("Failed to publish trigger for %s: %s", slug, exc)
+            logger.exception("listener: failed to publish trigger for %s: %s", slug, exc)
             self.store.update_game(slug, {"trigger_publish_error": str(exc)})
             self._claimed.discard(slug)
             return
@@ -603,6 +603,7 @@ class Listener:
                 slug,
                 {"lowest_bid": lowest, "lowest_bid_ts": self._lowest_bid_ts.get(slug)},
             )
+        in_window = self.in_window()
         self.store.put_log(
             slug,
             "trigger fired",
@@ -611,15 +612,24 @@ class Listener:
                 "trigger_price": decision.trigger_price,
                 "threshold": decision.threshold,
                 "pre_game_mid": decision.pre_game_mid,
+                "in_window": in_window,
             },
         )
         logger.warning(
-            "TRIGGER fired for %s: %s at %.4f (pre-game %.4f, threshold %.4f)",
+            "listener: TRIGGER fired for %s: %s at %.4f (pre-game %.4f, threshold %.4f)",
             slug,
             decision.monitored_team,
             decision.trigger_price or 0.0,
             decision.pre_game_mid or 0.0,
             decision.threshold or 0.0,
+        )
+        # The trigger is only meaningful if it fired while the listener was
+        # supposed to be up, so state that explicitly rather than leaving
+        # the reader to correlate it with the window line.
+        logger.warning(
+            "listener: TRIGGER window in_window=%s now=%s",
+            in_window,
+            datetime.fromtimestamp(int(time.time()), tz=timezone.utc).isoformat(),
         )
 
     # --- socket loops ------------------------------------------------------
@@ -654,16 +664,16 @@ class Listener:
                 raise
             except asyncio.TimeoutError:
                 logger.warning(
-                    "Market socket idle for %ds; recycling it", idle_timeout
+                    "listener: market socket idle for %ds; recycling it", idle_timeout
                 )
             except Exception as exc:  # noqa: BLE001
-                logger.warning("Market socket error: %s", exc)
+                logger.warning("listener: market socket error: %s", exc)
             finally:
                 await socket.close()
             if not self._running:
                 break
             delay = min(backoff, settings.ws_reconnect_max_seconds)
-            logger.info("Reconnecting market socket in %.1fs", delay)
+            logger.info("listener: reconnecting market socket in %.1fs", delay)
             await asyncio.sleep(delay + random.uniform(0, 0.5))
             backoff = min(delay * 2, settings.ws_reconnect_max_seconds)
 
@@ -693,27 +703,27 @@ class Listener:
             except asyncio.CancelledError:
                 raise
             except asyncio.TimeoutError:
-                logger.warning("Sports socket idle for %ds; recycling it", idle_timeout)
+                logger.warning("listener: sports socket idle for %ds; recycling it", idle_timeout)
             except Exception as exc:  # noqa: BLE001
-                logger.warning("Sports socket error (optional feed): %s", exc)
+                logger.warning("listener: sports socket error (optional feed): %s", exc)
             finally:
                 await socket.close()
             if not self._running:
                 break
             delay = min(backoff, settings.ws_reconnect_max_seconds)
-            logger.info("Reconnecting sports socket in %.1fs", delay)
+            logger.info("listener: reconnecting sports socket in %.1fs", delay)
             await asyncio.sleep(delay + random.uniform(0, 0.5))
             backoff = min(delay * 2, settings.ws_reconnect_max_seconds)
 
     async def run_user_loop(self, socket: UserSocket) -> None:
         """Consume the user socket for fill notifications."""
         if not settings.ws_user_enabled:
-            logger.info("User socket disabled by configuration")
+            logger.info("listener: user socket disabled by configuration")
             return
 
         creds = self._user_credentials()
         if not creds:
-            logger.warning("No CLOB credentials for the user socket; skipping")
+            logger.warning("listener: no CLOB credentials for the user socket; skipping")
             return
 
         backoff = 1.0
@@ -728,15 +738,15 @@ class Listener:
             except asyncio.CancelledError:
                 raise
             except asyncio.TimeoutError:
-                logger.warning("User socket idle for %ds; recycling it", idle_timeout)
+                logger.warning("listener: user socket idle for %ds; recycling it", idle_timeout)
             except Exception as exc:  # noqa: BLE001
-                logger.warning("User socket error: %s", exc)
+                logger.warning("listener: user socket error: %s", exc)
             finally:
                 await socket.close()
             if not self._running:
                 break
             delay = min(backoff, settings.ws_reconnect_max_seconds)
-            logger.info("Reconnecting user socket in %.1fs", delay)
+            logger.info("listener: reconnecting user socket in %.1fs", delay)
             await asyncio.sleep(delay + random.uniform(0, 0.5))
             backoff = min(delay * 2, settings.ws_reconnect_max_seconds)
 
@@ -757,7 +767,7 @@ class Listener:
             if api_key and secret and passphrase:
                 return str(api_key), str(secret), str(passphrase)
         except Exception as exc:  # noqa: BLE001
-            logger.warning("Could not derive CLOB user credentials: %s", exc)
+            logger.warning("listener: could not derive CLOB user credentials: %s", exc)
         return None
 
     async def handle_user_frame(self, raw: str) -> None:
@@ -779,7 +789,7 @@ class Listener:
             status = str(entry.get("status") or "")
             matched = entry.get("size_matched") or entry.get("original_size") or 0
             logger.info(
-                "User socket: %s %s on %s matched=%s status=%s",
+                "listener: user socket: %s %s on %s matched=%s status=%s",
                 event_type,
                 slug,
                 asset_id,
@@ -813,7 +823,7 @@ class Listener:
                         }
                     )
                 except Exception as exc:  # noqa: BLE001
-                    logger.exception("Failed to publish fill for %s: %s", slug, exc)
+                    logger.exception("listener: failed to publish fill for %s: %s", slug, exc)
 
     # --- run ---------------------------------------------------------------
 
@@ -829,7 +839,7 @@ class Listener:
         self.load_games(target_date)
         tokens = self.token_ids()
         logger.info(
-            "Listener starting: target date %s, %d armed game(s), %d token(s), dry_run=%s",
+            "listener: starting: target date %s, %d armed game(s), %d token(s), dry_run=%s",
             self.target_date.isoformat() if self.target_date else "today",
             len(self.games),
             len(tokens),
@@ -837,13 +847,14 @@ class Listener:
         )
         if not tokens:
             logger.info(
-                "No armed games yet; waiting for the snapshot job to arm them"
+                "listener: no armed games yet; waiting for the snapshot job to arm them"
             )
 
         self.record_health(
             "Listener started: %d armed game(s), %d token(s), dry_run=%s"
             % (len(self.games), len(tokens), self.dry_run)
         )
+        self.log_window()
 
         market = MarketSocket(tokens)
         sports = SportsSocket()
@@ -858,7 +869,7 @@ class Listener:
         try:
             await asyncio.gather(*tasks)
         except asyncio.CancelledError:
-            logger.info("Listener cancelled")
+            logger.info("listener: cancelled")
             self.record_stopped("Listener cancelled")
         finally:
             self._running = False
@@ -886,7 +897,7 @@ class Listener:
         while self._running:
             await asyncio.sleep(interval)
             if self.window_closed():
-                logger.info("Listener window has closed; stopping the listener")
+                logger.info("listener: window has closed; stopping the listener")
                 self.record_stopped("Listener window has closed")
                 self._running = False
                 return
@@ -895,7 +906,7 @@ class Listener:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
-                logger.warning("Subscription refresh failed: %s", exc)
+                logger.warning("listener: subscription refresh failed: %s", exc)
             self.log_heartbeat()
             self.flush_lowest_prices()
 
@@ -908,12 +919,20 @@ class Listener:
         seen so far - so the log shows the strategy's inputs moving, not
         just that the process is alive.
 
+        The heartbeat is split across several lines - one summary line and
+        one line per game - because CloudWatch merges the whole stdout
+        stream into one blob, and a single line carrying every game's
+        prices becomes an unreadable paragraph. One line per event keeps
+        the log scannable and lets a filter isolate a single game.
+
         The same heartbeat is written to DynamoDB so the dashboard can show
         it without reading the ECS log group.
         """
         armed = len(self.games)
         tokens = len(self.token_ids())
-        parts = []
+        summary = "listener: heartbeat armed=%d tokens=%d" % (armed, tokens)
+        logger.info(summary)
+
         for game in self.games:
             slug = str(game.get("slug"))
             token_id = str(game.get("monitored_token_id") or "")
@@ -922,19 +941,17 @@ class Listener:
                 continue
             bid = self.books.best_bid(token_id)
             low = self._lowest_bids.get(slug)
-            parts.append(
-                "%s bid=%s low=%s" % (
-                    team,
-                    "%.4f" % bid if bid is not None else "-",
-                    "%.4f" % low if low is not None else "-",
-                )
+            logger.info(
+                "listener: heartbeat game=%s team=%s bid=%s low=%s",
+                slug,
+                team,
+                "%.4f" % bid if bid is not None else "-",
+                "%.4f" % low if low is not None else "-",
             )
-        message = (
-            "Heartbeat: %d armed game(s), %d token(s) subscribed%s"
-            % (armed, tokens, (" | " + "; ".join(parts)) if parts else "")
-        )
-        logger.info("%s", message)
-        self.record_health(message)
+
+        # The DynamoDB record keeps a single-line summary: the dashboard
+        # renders it as one row, and it is a fixed-width panel.
+        self.record_health(summary)
 
     def record_health(self, message: str) -> None:
         """Write the listener's health record to DynamoDB.
@@ -970,7 +987,7 @@ class Listener:
                 },
             )
         except Exception as exc:  # noqa: BLE001
-            logger.debug("Could not record the listener health: %s", exc)
+            logger.debug("listener: could not record the listener health: %s", exc)
 
     def record_stopped(self, reason: str) -> None:
         """Record that the listener has stopped, and why."""
@@ -989,7 +1006,66 @@ class Listener:
                 },
             )
         except Exception as exc:  # noqa: BLE001
-            logger.debug("Could not record the listener stop: %s", exc)
+            logger.debug("listener: could not record the listener stop: %s", exc)
+
+    def read_window(self) -> Optional[dict[str, Any]]:
+        """The day's listener window, or None when it cannot be read.
+
+        The window is derived from the tip-off times and stored by the daily
+        fetch. When it cannot be read (the item is missing, the fetch has
+        not run yet) the listener keeps running - the scale-down schedule is
+        the backstop.
+        """
+        day = self.target_date.isoformat() if self.target_date else today_et().isoformat()
+        try:
+            return self.store.get_schedule_window(day)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("listener: could not read the listener window: %s", exc)
+            return None
+
+    def in_window(self) -> bool:
+        """Whether the listener is currently inside the day's window.
+
+        False when the window cannot be read: an unbounded listener is not
+        "in window", it simply has no window, and the two must not be
+        confused in the log.
+        """
+        window = self.read_window()
+        if not window or not window.get("end_ts"):
+            return False
+        now = int(time.time())
+        start = int(window.get("start_ts") or 0)
+        end = int(window.get("end_ts") or 0)
+        return start <= now < end
+
+    def log_window(self) -> Optional[dict[str, Any]]:
+        """Log the window the listener is running in.
+
+        This is the answer to "was the listener up when it should have
+        been?". It states the planned window, whether the window is open
+        right now, and how much of it is left - all in UTC, so it lines up
+        with the ET slate the window was derived from.
+        """
+        window = self.read_window()
+        if not window or not window.get("end_ts"):
+            logger.warning(
+                "listener: no window for the day; running unbounded"
+            )
+            return window
+
+        now = int(time.time())
+        start = int(window.get("start_ts") or 0)
+        end = int(window.get("end_ts") or 0)
+        state = "OPEN" if start <= now < end else "CLOSED"
+        logger.info(
+            "listener: window start=%s end=%s state=%s games=%s remaining=%ss",
+            datetime.fromtimestamp(start, tz=timezone.utc).isoformat(),
+            datetime.fromtimestamp(end, tz=timezone.utc).isoformat(),
+            state,
+            window.get("game_count"),
+            max(0, end - now),
+        )
+        return window
 
     def window_closed(self) -> bool:
         """Whether the day's listener window has passed.
@@ -999,12 +1075,7 @@ class Listener:
         not run yet) the listener keeps running - the scale-down schedule is
         the backstop.
         """
-        day = self.target_date.isoformat() if self.target_date else today_et().isoformat()
-        try:
-            window = self.store.get_schedule_window(day)
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("Could not read the listener window: %s", exc)
-            return False
+        window = self.read_window()
         if not window or not window.get("end_ts"):
             return False
         return int(window["end_ts"]) <= int(time.time())
@@ -1021,7 +1092,7 @@ class Listener:
             return False
 
         logger.info(
-            "Armed games changed (%d -> %d tokens); re-subscribing",
+            "listener: armed games changed (%d -> %d tokens); re-subscribing",
             len(previous),
             len(current),
         )
