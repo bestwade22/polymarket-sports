@@ -511,7 +511,19 @@ Resources:
       NetworkMode: awsvpc
       Cpu: "256"
       Memory: "512"
-      ExecutionRoleArn: !GetAtt EcsTaskRole.Arn
+      # Two different roles, and using one for both breaks the image pull.
+      #
+      # The *execution* role is what ECS itself assumes to pull the
+      # container image from ECR. It needs ecr:GetAuthorizationToken and
+      # ecr:BatchGetImage, which AmazonECSTaskExecutionRolePolicy grants.
+      #
+      # The *task* role is what the running container assumes to call
+      # DynamoDB, SQS and Secrets Manager. It does NOT need ECR access.
+      #
+      # Pointing ExecutionRoleArn at the task role makes every task fail
+      # with "ResourceInitializationError: unable to retrieve ecr registry
+      # auth ... ecr:GetAuthorizationToken" and the listener never starts.
+      ExecutionRoleArn: !GetAtt EcsExecutionRole.Arn
       TaskRoleArn: !GetAtt EcsTaskRole.Arn
       # The listener image is built for ARM64, so the task has to request
       # the ARM64 platform. Without this ECS looks for an x86_64 task
@@ -846,6 +858,28 @@ Resources:
             Action: sts:AssumeRole
       ManagedPolicyArns:
         - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+      Policies:
+        - PolicyName: PullListenerImage
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # GetAuthorizationToken is a registry-wide action: it returns a
+              # token for the whole registry and cannot be scoped to one
+              # repository, so the resource must be "*".
+              - Effect: Allow
+                Action:
+                  - ecr:GetAuthorizationToken
+                Resource: "*"
+              # The image pulls themselves are scoped to the repository the
+              # listener runs from. FargateImageUri is the full registry
+              # path, e.g. "123456789012.dkr.ecr.ap-east-1.amazonaws.com/repo",
+              # so the repository is everything up to the last "/".
+              - Effect: Allow
+                Action:
+                  - ecr:BatchGetImage
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:GetDownloadUrlForLayer
+                Resource: !Sub "${FargateImageUri}:*"
 
   ScaleUpRole:
     Type: AWS::IAM::Role
