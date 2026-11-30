@@ -284,3 +284,56 @@ class TestScaleRecord:
         store.record_scale("2026-11-16", desired=0, ts=1794880500)
         record = store.get_scale_record("2026-11-16")
         assert int(record["scale_down_at"]) == 1794880000
+
+
+class TestUpdateExpressionSyntax:
+    """The UpdateExpression must be valid DynamoDB syntax.
+
+    ``moto`` does not validate the expression grammar - it accepts things
+    real DynamoDB rejects - so these tests assert the shape of the
+    expression directly. A comma before ``REMOVE`` produces::
+
+        ValidationException: Invalid UpdateExpression: Syntax error;
+        token: "REMOVE", near: ", REMOVE #ttl_attr"
+    """
+
+    @staticmethod
+    def _capture(store: DynamoStore, monkeypatch: pytest.MonkeyPatch) -> list:
+        """Capture the UpdateExpression of every update_item call."""
+        captured: list = []
+        real = store.client.update_item
+
+        def _spy(**kwargs):
+            captured.append(kwargs["UpdateExpression"])
+            return real(**kwargs)
+
+        monkeypatch.setattr(store.client, "update_item", _spy)
+        return captured
+
+    def test_the_scale_record_uses_a_valid_expression(
+        self, store: DynamoStore, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(settings, "slate_retention_days", 0)
+        captured = self._capture(store, monkeypatch)
+
+        store.record_scale("2026-11-16", desired=1, ts=1794875400)
+
+        assert captured
+        for expression in captured:
+            assert ", REMOVE" not in expression
+            # REMOVE is its own clause, separated by a space from SET.
+            assert " REMOVE " in expression
+
+    def test_the_game_update_uses_a_valid_expression(
+        self, store: DynamoStore, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(settings, "slate_retention_days", 0)
+        store.put_game("nba-phi-bkn-2026-11-16", _game_meta())
+        captured = self._capture(store, monkeypatch)
+
+        store.update_game("nba-phi-bkn-2026-11-16", {"status": "triggered"})
+
+        assert captured
+        for expression in captured:
+            assert ", REMOVE" not in expression
+            assert " REMOVE " in expression

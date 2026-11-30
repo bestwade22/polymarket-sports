@@ -177,6 +177,8 @@ class DynamoStore:
         if expires_at is None:
             # Kept forever: drop any stale expires_at left by an earlier
             # write, otherwise DynamoDB's TTL would still delete the item.
+            # REMOVE is its own clause - it cannot be appended to the SET
+            # clause with a comma.
             expression += " REMOVE #ttl_attr"
             names["#ttl_attr"] = "expires_at"
         else:
@@ -351,7 +353,9 @@ class DynamoStore:
         if expires_at is None:
             # Kept forever: remove any stale expires_at left by an earlier
             # write, otherwise DynamoDB's TTL would still delete the item.
-            expression += ", REMOVE #ttl_attr"
+            # REMOVE is its own clause - it cannot be appended to the SET
+            # clause with a comma.
+            expression += " REMOVE #ttl_attr"
             names["#ttl_attr"] = "expires_at"
         else:
             expression += ", expires_at = :ttl"

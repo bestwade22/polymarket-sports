@@ -187,3 +187,38 @@ rendered if the level is enabled.
   identifies the fault, and it costs nothing when there is no error.
 - Steps that can fail but are allowed to fail (the Telegram notification,
   the window schedules) log at WARNING and do not raise.
+
+## A DynamoDB Warning That Is Not The Job Failing
+
+`scale: could not record the scale time for <day>: ...` means the **ECS
+scale action already succeeded** and only the bookkeeping write failed.
+The scaler swallows it deliberately: failing the job would hide that the
+listener was scaled. The same applies to the listener's health writes.
+
+So this warning costs you the dashboard's "scale up / scale down" times,
+not the trading behaviour. It is still worth fixing - a `ValidationException`
+means a malformed request that will fail on every run until the code is
+correct.
+
+### moto does not validate UpdateExpression syntax
+
+The unit tests run against `moto`, which accepts invalid
+`UpdateExpression` strings that real DynamoDB rejects. A `REMOVE` clause
+appended to a `SET` clause with a comma is one such case:
+
+```
+ValidationException: Invalid UpdateExpression: Syntax error;
+token: "REMOVE", near: ", REMOVE #ttl_attr"
+```
+
+`REMOVE` is its own clause and must be separated by a space, not a comma:
+
+```python
+expression = "SET #up = if_not_exists(#up, :ts), desired_count = :desired"
+expression += " REMOVE #ttl_attr"     # correct
+expression += ", REMOVE #ttl_attr"    # rejected by DynamoDB
+```
+
+Because `moto` will not catch this, `tests/test_dynamo_store.py` has a
+`TestUpdateExpressionSyntax` class that asserts the shape of the
+expression directly. Add to it when writing a new update expression.
