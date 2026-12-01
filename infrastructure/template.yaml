@@ -15,6 +15,14 @@ Parameters:
   FargateImageTag:
     Type: String
     Default: latest
+  EcrRepositoryName:
+    Type: String
+    Default: polymarket-sports-bot
+    Description: >-
+      Name of the ECR repository holding the listener image. Needed as a
+      separate parameter because an IAM resource must be a fully qualified
+      ARN, and the image URI parameter is a bare registry path without an
+      "arn:" prefix.
   PrivateKey:
     Type: String
     NoEcho: true
@@ -871,15 +879,20 @@ Resources:
                   - ecr:GetAuthorizationToken
                 Resource: "*"
               # The image pulls themselves are scoped to the repository the
-              # listener runs from. FargateImageUri is the full registry
-              # path, e.g. "123456789012.dkr.ecr.ap-east-1.amazonaws.com/repo",
-              # so the repository is everything up to the last "/".
+              # listener runs from.
+              #
+              # The resource must be a fully qualified ARN. It cannot be
+              # built from FargateImageUri, because that parameter holds a
+              # bare registry path ("123456789012.dkr.ecr.<region>.amazonaws.com/repo")
+              # with no "arn:" prefix - interpolating it yields a string
+              # that IAM rejects with "Resource vendor must be fully
+              # qualified and cannot contain regexes".
               - Effect: Allow
                 Action:
                   - ecr:BatchGetImage
                   - ecr:BatchCheckLayerAvailability
                   - ecr:GetDownloadUrlForLayer
-                Resource: !Sub "${FargateImageUri}:*"
+                Resource: !Sub "arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${EcrRepositoryName}"
 
   ScaleUpRole:
     Type: AWS::IAM::Role

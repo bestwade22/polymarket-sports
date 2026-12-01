@@ -247,6 +247,11 @@ jobs:
             "ImageTag=${IMAGE_TAG}-lambda"
             "FargateImageUri=${IMAGE_URI}"
             "FargateImageTag=${IMAGE_TAG}-fargate"
+            # The repository name, on its own, so the stack can build a
+            # fully qualified ECR ARN for the listener's execution role.
+            # An IAM resource cannot be derived from the image URI, which
+            # has no "arn:" prefix.
+            "EcrRepositoryName=${ECR_REPOSITORY}"
             "DryRun=true"
           )
 
