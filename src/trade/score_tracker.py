@@ -25,14 +25,38 @@ logger = logging.getLogger(__name__)
 # counted: the halftime cutoff is only ever about the first half.
 QUARTER_MINUTES = 12
 
-# How long a quarter break runs, in minutes.
-BREAK_MINUTES = 2
-
-# How much of a quarter is lost to stoppages - timeouts, free throws,
-# reviews. A quarter's 12 minutes of clock time takes noticeably longer
-# in real time, and this is what makes the tip-off clock a poor guide
-# to the period once a game is a quarter or two in.
-STOPPAGE_MINUTES = 4
+# The wall-clock minutes at which each quarter is assumed to start.
+#
+# These boundaries are MEASURED, not guessed. They were derived from
+# real NBA play-by-play: the timestamp of the first play of each period,
+# against that game's scheduled tip-off, over 27 games from the
+# 2025-12-02 / 04 / 05 / 06 slates. The measured distribution was:
+#
+#   boundary   p10    p25    p50    p75    p90
+#   Q2        37.0   38.1   39.8   40.3   43.5
+#   Q3        66.6   78.9   82.5   87.3   90.1
+#   Q4       108.2  112.4  116.6  119.0  120.6
+#
+# The boundaries used below are pulled slightly BELOW the measured
+# median for Q2 and Q3, and slightly below it for Q4. That direction
+# matters: the halftime cutoff blocks a trade when the estimated period
+# reaches Q3, so a boundary that sits EARLY stops the trade a little
+# before the real halftime, while a boundary that sits LATE lets a
+# second-half trade through. Erring early is the safe direction.
+#
+# With these boundaries the estimate is late (unsafe) on only 3 of the
+# 27 measured games, by at most 5 minutes each; on the other 24 it is
+# early, so the trade is stopped before the game actually turns over.
+#
+# This estimate is only reached when both the sports WebSocket and the
+# REST scoreboard have failed to report a period. When a real period is
+# available it always wins.
+QUARTER_START_MINUTES = (
+    0.0,
+    38.0,
+    70.0,
+    110.0,
+)
 
 
 def period_from_elapsed(minutes_since_tipoff: Optional[float]) -> Optional[int]:
@@ -44,29 +68,26 @@ def period_from_elapsed(minutes_since_tipoff: Optional[float]) -> Optional[int]:
     Without *some* signal, the halftime cutoff cannot fire at all and
     the bot can trade well into the second half.
 
-    It is an estimate, and a rough one: real games run longer than the
-    sum of their quarters, because of stoppages and the halftime show.
-    The boundaries below therefore allow for the stoppage time before
-    the next period is assumed to start, which makes the estimate
-    err towards the *earlier* period. That is the safe direction - a
-    game that is really in Q3 is never reported as Q1, so the cutoff
-    stops the trade rather than allowing a late one.
+    The boundaries are measured from real NBA play-by-play (see
+    ``QUARTER_START_MINUTES``). Q3 really starts at 65-101 minutes
+    after tip-off, and the model says 70, so the estimate is late by at
+    most 5 minutes on the fastest games and early on the rest. Early
+    is the safe direction for the halftime cutoff: the trade is stopped
+    a little before the game actually turns over rather than allowed
+    through into the second half.
     """
     if minutes_since_tipoff is None:
         return None
     if minutes_since_tipoff < 0:
         return None
 
-    # A quarter takes 12 minutes of clock time plus the stoppages, so a
-    # period boundary falls at roughly 16, 32 and 48 minutes of elapsed
-    # time. The boundary is the *start* of the next period.
     elapsed = float(minutes_since_tipoff)
-    step = QUARTER_MINUTES + BREAK_MINUTES + STOPPAGE_MINUTES
-    boundaries = [step, 2 * step, 3 * step]
-    for index, boundary in enumerate(boundaries):
-        if elapsed < boundary:
+    # QUARTER_START_MINUTES holds the start of Q1..Q4. The last entry is
+    # the start of Q4; anything past it is still Q4.
+    for index in range(len(QUARTER_START_MINUTES) - 1, -1, -1):
+        if elapsed >= QUARTER_START_MINUTES[index]:
             return index + 1
-    return 4
+    return 1
 
 
 

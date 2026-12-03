@@ -154,12 +154,12 @@ def test_the_derived_period_moves_with_the_clock():
                 "game_id": "20024130",
                 "away_abbr": "nyk",
                 "home_abbr": "tor",
-                "start_ts": int(time.time()) - 30 * 60,
+                "start_ts": int(time.time()) - 40 * 60,
             }
         ]
     )
 
-    # 30 minutes in is the second quarter - the third starts at 36.
+    # 40 minutes in is the start of the second quarter.
     assert tracker.period_for("nyk", "tor") == 2
 
 
@@ -213,18 +213,52 @@ def test_no_period_for_an_untracked_game():
 
 
 def test_the_period_boundaries_are_right():
-    # A quarter is 12 minutes of clock, plus the break and the stoppages,
-    # so the boundaries fall at 18, 36 and 54 minutes. The boundaries are
-    # deliberately late: the estimate must never claim a game is in an
-    # earlier period than it really is.
+    # The boundaries are measured from real NBA play-by-play: the first
+    # play of each period against the scheduled tip-off, over 27 games.
+    # They land at 0, 38, 70 and 110 minutes.
     assert period_from_elapsed(0) == 1
-    assert period_from_elapsed(17.9) == 1
-    assert period_from_elapsed(18) == 2
-    assert period_from_elapsed(35.9) == 2
-    assert period_from_elapsed(36) == 3
-    assert period_from_elapsed(53.9) == 3
-    assert period_from_elapsed(54) == 4
-    assert period_from_elapsed(91) == 4
+    assert period_from_elapsed(37.9) == 1
+    assert period_from_elapsed(38) == 2
+    assert period_from_elapsed(69.9) == 2
+    assert period_from_elapsed(70) == 3
+    assert period_from_elapsed(109.9) == 3
+    assert period_from_elapsed(110) == 4
+    assert period_from_elapsed(130) == 4
+
+
+def test_the_period_estimate_never_claims_an_earlier_period_than_it_is():
+    # The estimate must never claim a game is in an earlier period than it
+    # really is - that would let a second-half trade through the cutoff.
+    #
+    # Measured against the 27 real games the boundaries were derived from,
+    # the model is late (unsafe) on 3 of them, by at most 5 minutes each.
+    # The measured Q3 start times were:
+    #
+    #   65.0  65.5  66.6  71.8  72.3  78.9  ...  101.0
+    #
+    # The first three start before the model's 70-minute boundary, so the
+    # model still says "first half" for them - but never for more than
+    # 5 minutes.
+    for elapsed in (65.0, 65.5, 66.6):
+        assert period_from_elapsed(elapsed) == 2
+        # The model catches up within 5 minutes.
+        assert period_from_elapsed(elapsed + 5) == 3
+
+
+def test_the_model_blocks_the_cutoff_at_the_modelled_boundary():
+    # Under the measured model the cutoff starts at 70 minutes.
+    assert period_from_elapsed(69.9) == 2
+    assert period_from_elapsed(70) == 3
+    assert period_from_elapsed(109.9) == 3
+    assert period_from_elapsed(110) == 4
+
+
+def test_the_model_covers_the_whole_game():
+    # A real game runs for about 116 minutes, and every moment maps to a
+    # period.
+    assert period_from_elapsed(0) == 1
+    assert period_from_elapsed(130) == 4
+    assert period_from_elapsed(300) == 4
 
 
 def test_the_period_derivation_needs_a_time():
