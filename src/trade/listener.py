@@ -56,6 +56,7 @@ from src.api.queue_client import TradeQueue
 from src.trade.book_tracker import BookTracker
 from src.trade.score_tracker import ScoreTracker
 from src.trade.trigger import TriggerDecision, evaluate_trigger
+from src.utils.game_clock import game_clock_label, parse_clock
 
 logger = logging.getLogger(__name__)
 
@@ -247,6 +248,9 @@ class Listener:
         # flush to DynamoDB.
         self._lowest_bids: dict[str, float] = {}
         self._lowest_bid_ts: dict[str, int] = {}
+        # The live game state (period, clock) when each game's low-water
+        # mark was set.
+        self._lowest_bid_state: dict[str, dict[str, Any]] = {}
         self._lowest_dirty: set[str] = set()
         # The listener's own health record, mirrored into DynamoDB so the
         # dashboard can show it without reading the ECS log group.
@@ -378,13 +382,18 @@ class Listener:
 
         self._lowest_bids[slug] = price
         self._lowest_bid_ts[slug] = int(time.time())
+        # The game state at the moment the low-water mark was set, so the
+        # dashboard can show *when in the game* the price bottomed.
+        state = self.game_state(game)
+        self._lowest_bid_state[slug] = state
         self._lowest_dirty.add(slug)
 
         logger.info(
-            "listener: lowest bid for %s (%s): %.4f",
+            "listener: lowest bid for %s (%s): %.4f at %s",
             slug,
             game.get("monitored_team"),
             price,
+            state["game_clock"] or "unknown game time",
         )
 
     def flush_lowest_prices(self) -> int:
@@ -403,11 +412,15 @@ class Listener:
                 self._lowest_dirty.discard(slug)
                 continue
             try:
+                state = self._lowest_bid_state.get(slug) or {}
                 self.store.update_game(
                     slug,
                     {
                         "lowest_bid": price,
                         "lowest_bid_ts": self._lowest_bid_ts.get(slug),
+                        "lowest_bid_period": state.get("period"),
+                        "lowest_bid_clock": state.get("clock"),
+                        "lowest_bid_game_clock": state.get("game_clock"),
                     },
                 )
                 written += 1
@@ -491,6 +504,25 @@ class Listener:
 
         await self.fire(game, decision, best_ask)
 
+    def game_state(self, game: dict[str, Any]) -> dict[str, Any]:
+        """The live game state for a game: period, clock and the label.
+
+        The score feeds are optional and often silent, so every field may
+        be missing. The label is the human-readable form ("Q2 6:10") that
+        the dashboard shows; it is None when nothing is known, which is
+        different from a label of "-" (known, but empty).
+        """
+        score = self.scores.get(
+            str(game.get("away_abbr") or ""), str(game.get("home_abbr") or "")
+        )
+        period = score.period if score else None
+        clock = score.clock if score else None
+        return {
+            "period": period,
+            "clock": parse_clock(clock),
+            "game_clock": game_clock_label(period, clock),
+        }
+
     def build_decision(
         self,
         game: dict[str, Any],
@@ -560,6 +592,11 @@ class Listener:
             logger.info("listener: trigger for %s was already claimed by another worker", slug)
             return
 
+        # The live game state at the moment of the trigger ("Q2 6:10").
+        # It is captured here rather than in build_decision so that it
+        # reflects the tick that actually fired the trade.
+        state = self.game_state(game)
+
         message = {
             "slug": slug,
             "type": "trigger",
@@ -575,6 +612,9 @@ class Listener:
             "size": settings.share_count,
             "dry_run": self.dry_run,
             "fired_at": int(time.time()),
+            "trigger_period": state["period"],
+            "trigger_clock": state["clock"],
+            "trigger_game_clock": state["game_clock"],
             "decision": decision.to_dict(),
         }
 
@@ -593,15 +633,25 @@ class Listener:
                 "trigger_price": decision.trigger_price,
                 "triggered_at": int(time.time()),
                 "trigger_threshold": decision.threshold,
+                "trigger_period": state["period"],
+                "trigger_clock": state["clock"],
+                "trigger_game_clock": state["game_clock"],
             },
         )
         # Persist the low-water mark now, so the dashboard shows it even if
         # the listener is stopped before the next flush.
         lowest = self._lowest_bids.get(slug)
         if lowest is not None:
+            low_state = self._lowest_bid_state.get(slug) or {}
             self.store.update_game(
                 slug,
-                {"lowest_bid": lowest, "lowest_bid_ts": self._lowest_bid_ts.get(slug)},
+                {
+                    "lowest_bid": lowest,
+                    "lowest_bid_ts": self._lowest_bid_ts.get(slug),
+                    "lowest_bid_period": low_state.get("period"),
+                    "lowest_bid_clock": low_state.get("clock"),
+                    "lowest_bid_game_clock": low_state.get("game_clock"),
+                },
             )
         in_window = self.in_window()
         self.store.put_log(

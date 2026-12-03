@@ -162,3 +162,64 @@ def test_game_view_without_a_slug_has_no_polymarket_url():
     view = game_view(_game_item(slug=""))
     assert view["polymarket_url"] == ""
 
+
+def test_game_view_exposes_the_lowest_bid_game_time():
+    # The dashboard shows when in the game the low-water mark was set, so
+    # the reader can tell a first-half dip from a second-half one.
+    view = game_view(
+        _game_item(
+            lowest_bid=0.34,
+            lowest_bid_period=2,
+            lowest_bid_clock="4:15",
+            lowest_bid_game_clock="Q2 4:15",
+        )
+    )
+    assert view["lowest_bid_period"] == 2
+    assert view["lowest_bid_clock"] == "4:15"
+    assert view["lowest_bid_game_clock"] == "Q2 4:15"
+
+
+def test_game_view_without_a_lowest_bid_game_time_has_none():
+    view = game_view(_game_item())
+    assert view["lowest_bid_game_clock"] is None
+    assert view["lowest_bid_period"] is None
+    assert view["lowest_bid_clock"] is None
+
+
+def test_game_view_exposes_the_trigger_game_time():
+    view = game_view(
+        _game_item(trigger_period=2, trigger_clock="6:10", trigger_game_clock="Q2 6:10")
+    )
+    assert view["trigger_period"] == 2
+    assert view["trigger_clock"] == "6:10"
+    assert view["trigger_game_clock"] == "Q2 6:10"
+
+
+def test_trade_view_exposes_the_trigger_game_time():
+    view = trade_view(
+        _trade_item(trigger_period=2, trigger_clock="6:10", trigger_game_clock="Q2 6:10")
+    )
+    assert view["trigger_period"] == 2
+    assert view["trigger_clock"] == "6:10"
+    assert view["trigger_game_clock"] == "Q2 6:10"
+
+
+def test_trade_view_without_a_trigger_game_time_has_none():
+    view = trade_view(_trade_item())
+    assert view["trigger_game_clock"] is None
+
+
+def test_build_dashboard_carries_the_game_times_through():
+    items = [
+        _game_item(
+            lowest_bid_period=1,
+            lowest_bid_clock="8:00",
+            lowest_bid_game_clock="Q1 8:00",
+        ),
+        _trade_item(trigger_period=2, trigger_clock="6:10", trigger_game_clock="Q2 6:10"),
+    ]
+    payload = build_dashboard("2026-11-16", store=FakeStore(items))
+    assert payload["games"][0]["lowest_bid_game_clock"] == "Q1 8:00"
+    assert payload["trades"][0]["trigger_game_clock"] == "Q2 6:10"
+
+

@@ -266,6 +266,41 @@
     return n.toFixed(3);
   }
 
+  // The live game state, e.g. "Q2 6:10". The API sends the label it
+  // already built; the period and clock are used as a fallback so the
+  // dashboard keeps working if only the raw values are present.
+  function fmtGameClock(label, period, clock) {
+    if (label) return String(label);
+    var quarter = periodLabel(period);
+    var parsed = parseClock(clock);
+    if (quarter && parsed) return quarter + " " + parsed;
+    if (quarter) return quarter;
+    if (parsed) return parsed;
+    return "-";
+  }
+
+  var QUARTER_LABELS = { 1: "Q1", 2: "Q2", 3: "Q3", 4: "Q4", 5: "OT", 6: "OT2" };
+
+  function periodLabel(period) {
+    if (period === null || period === undefined || period === "") return null;
+    var n = Number(period);
+    if (isNaN(n)) return null;
+    return QUARTER_LABELS[n] || null;
+  }
+
+  function parseClock(clock) {
+    if (clock === null || clock === undefined || clock === "") return null;
+    var raw = String(clock).trim();
+    if (!raw) return null;
+    raw = raw.split(" ")[0].replace(/\./g, ":");
+    var parts = raw.split(":");
+    if (parts.length > 3) return null;
+    var minutes = parseInt(parts[0], 10);
+    var seconds = parts.length >= 2 ? parseInt(parts[1], 10) : 0;
+    if (isNaN(minutes) || isNaN(seconds) || minutes < 0 || seconds < 0) return null;
+    return minutes + ":" + (seconds < 10 ? "0" + seconds : seconds);
+  }
+
   function fmtPnl(v) {
     if (v === null || v === undefined) return "-";
     var n = Number(v);
@@ -426,7 +461,7 @@
     var tbody = document.querySelector("#games-table tbody");
     tbody.innerHTML = "";
     if (!games || !games.length) {
-      tbody.innerHTML = '<tr><td colspan="10" class="empty">No games for this date</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="11" class="empty">No games for this date</td></tr>';
       return;
     }
     games.forEach(function (g) {
@@ -454,6 +489,8 @@
         "<td>" + fmtHktFromEpoch(g.pre_game_snapshot_ts) + "</td>" +
         "<td>" + escapeHtml(g.monitored_team || "-") + "</td>" +
         '<td class="num">' + fmtPrice(lowest) + drop + "</td>" +
+        "<td>" + escapeHtml(fmtGameClock(g.lowest_bid_game_clock, g.lowest_bid_period, g.lowest_bid_clock)) +
+          ' <span class="muted">' + escapeHtml(fmtHktFromEpoch(g.lowest_bid_ts)) + "</span></td>" +
         '<td class="num">' + fmtPrice(g.trigger_threshold) + "</td>" +
         '<td class="num">' + fmtPrice(g.trigger_price) + "</td>" +
         "<td>" + pill(g.status) + "</td>";
@@ -465,13 +502,14 @@
     var tbody = document.querySelector("#trades-table tbody");
     tbody.innerHTML = "";
     if (!trades || !trades.length) {
-      tbody.innerHTML = '<tr><td colspan="9" class="empty">No trades yet</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="10" class="empty">No trades yet</td></tr>';
       return;
     }
     trades.forEach(function (t) {
       var tr = document.createElement("tr");
       tr.innerHTML =
         "<td>" + fmtHktFromEpoch(t.ts) + "</td>" +
+        "<td>" + escapeHtml(fmtGameClock(t.trigger_game_clock, t.trigger_period, t.trigger_clock)) + "</td>" +
         "<td>" + escapeHtml(t.matchup || t.slug) + "</td>" +
         "<td>" + escapeHtml(t.team || "-") + "</td>" +
         '<td class="num">' + fmtPrice(t.buy_price) + "</td>" +

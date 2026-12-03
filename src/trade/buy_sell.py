@@ -33,6 +33,7 @@ from src.api.queue_client import FILL_MESSAGE, TRIGGER_MESSAGE, TradeQueue
 from src.trade.executor import TradeExecutor
 from src.trade.open_order_checker import LiveOpenOrderChecker
 from src.trade.position_checker import LivePositionChecker
+from src.utils.game_clock import game_clock_label
 
 logger = logging.getLogger(__name__)
 
@@ -148,6 +149,12 @@ class TradeWorker:
             "buy_order_id": None,
             "sell_order_id": None,
             "dry_run": self.dry_run,
+            # The game state at the moment the trigger fired ("Q2 6:10").
+            # It comes from the trigger message; the game item is used as a
+            # fallback for messages published before this was captured.
+            "trigger_period": message.get("trigger_period"),
+            "trigger_clock": message.get("trigger_clock"),
+            "trigger_game_clock": message.get("trigger_game_clock"),
         }
 
         if not slug or not token_id:
@@ -163,6 +170,17 @@ class TradeWorker:
             base["reason"] = f"status_{game.get('status')}"
             self._log(slug, "trade skipped", base)
             return base
+
+        # Fall back to the game item for triggers published before the
+        # game state was captured in the message.
+        if not base.get("trigger_game_clock"):
+            base["trigger_period"] = base.get("trigger_period") or game.get("trigger_period")
+            base["trigger_clock"] = base.get("trigger_clock") or game.get("trigger_clock")
+            base["trigger_game_clock"] = (
+                base.get("trigger_game_clock")
+                or game.get("trigger_game_clock")
+                or game_clock_label(base.get("trigger_period"), base.get("trigger_clock"))
+            )
 
         passed, reason = self.pre_trade_checks(game, token_id)
         if not passed:
@@ -352,6 +370,9 @@ class TradeWorker:
             "sell_order_id": result.get("sell_order_id"),
             "trigger_price": result.get("trigger_price"),
             "pre_game_mid": result.get("pre_game_mid"),
+            "trigger_period": result.get("trigger_period"),
+            "trigger_clock": result.get("trigger_clock"),
+            "trigger_game_clock": result.get("trigger_game_clock"),
             "matchup": f"{game.get('away_team')} @ {game.get('home_team')}",
             "dry_run": self.dry_run,
         }
