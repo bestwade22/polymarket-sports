@@ -257,6 +257,9 @@ class Listener:
         self._health_messages: list[dict[str, Any]] = []
         self._last_heartbeat_ts: int = 0
         self._started_ts: int = 0
+        # When the REST scores were last refreshed, so the price poll does
+        # not hit the scoreboard on every cycle.
+        self._last_score_refresh_ts: int = 0
 
     # --- setup -------------------------------------------------------------
 
@@ -946,6 +949,7 @@ class Listener:
             asyncio.create_task(self.run_sports_loop(sports)),
             asyncio.create_task(self.run_user_loop(user)),
             asyncio.create_task(self.run_watch_loop(market)),
+            asyncio.create_task(self.run_price_loop()),
         ]
         try:
             await asyncio.gather(*tasks)
@@ -988,9 +992,35 @@ class Listener:
                 raise
             except Exception as exc:  # noqa: BLE001
                 logger.warning("listener: subscription refresh failed: %s", exc)
-            await self.poll_prices()
             self.log_heartbeat()
             self.flush_lowest_prices()
+
+    async def run_price_loop(self) -> None:
+        """Poll the current price of every monitored token, on a timer.
+
+        This runs on its own, much tighter interval than the watch loop.
+        The watch loop is about picking up newly armed games, which takes
+        minutes to matter; this is about reacting to a price move, which
+        matters within seconds.
+
+        The market WebSocket is a push feed, so it only reports a price
+        when something changes on the exchange. A book that is simply
+        *there* - unchanged, unremarkable - produces no frames at all. A
+        price that fell 50% between two pushes is a price the listener
+        never sees, and the trigger that was waiting for it fires at the
+        wrong price. This poll is the backstop for exactly that case.
+        """
+        interval = max(5, settings.price_poll_interval_seconds)
+        while self._running:
+            await asyncio.sleep(interval)
+            if self.window_closed():
+                return
+            try:
+                await self.poll_prices()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("listener: price poll failed: %s", exc)
 
     async def poll_prices(self) -> int:
         """Poll the CLOB REST book and the REST scoreboard.
@@ -1018,11 +1048,10 @@ class Listener:
             return 0
 
         # The scores first: the period decides whether the game is still
-        # tradeable at all.
-        try:
-            await asyncio.to_thread(self.refresh_scores)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("listener: score refresh failed: %s", exc)
+        # tradeable at all. They are refreshed on a slower cadence than
+        # the prices - a scoreboard is not a price feed, and the period
+        # only changes every few minutes.
+        await self.refresh_scores_throttled()
 
         polled = 0
         for token_id in tokens:
@@ -1047,6 +1076,23 @@ class Listener:
         if polled:
             logger.info("listener: polled %d token(s) from the CLOB REST book", polled)
         return polled
+
+    async def refresh_scores_throttled(self) -> int:
+        """Refresh the REST scores, but not more often than needed.
+
+        The scoreboard is polled on a much slower cadence than the prices:
+        the period only changes every few minutes, so asking every 15
+        seconds would just burn API quota for the same answer.
+        """
+        now = int(time.time())
+        if now - self._last_score_refresh_ts < settings.score_refresh_interval_seconds:
+            return 0
+        self._last_score_refresh_ts = now
+        try:
+            return await asyncio.to_thread(self.refresh_scores)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("listener: score refresh failed: %s", exc)
+            return 0
 
     def log_heartbeat(self) -> None:
         """Log the listener's current state.

@@ -25,42 +25,44 @@ logger = logging.getLogger(__name__)
 # counted: the halftime cutoff is only ever about the first half.
 QUARTER_MINUTES = 12
 
-# How long the break between quarters lasts, in minutes. It is added to
-# the elapsed time so that a game 25 minutes past tip-off is still in the
-# first quarter rather than the second.
+# How long a quarter break runs, in minutes.
 BREAK_MINUTES = 2
+
+# How much of a quarter is lost to stoppages - timeouts, free throws,
+# reviews. A quarter's 12 minutes of clock time takes noticeably longer
+# in real time, and this is what makes the tip-off clock a poor guide
+# to the period once a game is a quarter or two in.
+STOPPAGE_MINUTES = 4
 
 
 def period_from_elapsed(minutes_since_tipoff: Optional[float]) -> Optional[int]:
     """The NBA period a game is in, derived from the time since tip-off.
 
-    This is the fallback for when the score feeds are silent: the sports
-    WebSocket often reports ``period=None`` and no clock, and the REST
-    scoreboard is only consulted on a reconnect. Without this, the
-    halftime cutoff has no signal to work with and the bot can trade well
-    into the second half.
+    This is the last-resort fallback for when every score source is
+    silent: the sports WebSocket often reports ``period=None`` and no
+    clock, and the REST scoreboard is only consulted on a reconnect.
+    Without *some* signal, the halftime cutoff cannot fire at all and
+    the bot can trade well into the second half.
 
-    The estimate is deliberately conservative - it returns the *later* of
-    the two plausible periods when the break is ambiguous, so a trade is
-    never allowed on the assumption that the game is earlier than it
-    really is.
+    It is an estimate, and a rough one: real games run longer than the
+    sum of their quarters, because of stoppages and the halftime show.
+    The boundaries below therefore allow for the stoppage time before
+    the next period is assumed to start, which makes the estimate
+    err towards the *earlier* period. That is the safe direction - a
+    game that is really in Q3 is never reported as Q1, so the cutoff
+    stops the trade rather than allowing a late one.
     """
     if minutes_since_tipoff is None:
         return None
     if minutes_since_tipoff < 0:
         return None
 
-    # Each period runs 12 minutes, and each break between periods adds
-    # roughly 2 minutes of stoppage. So a quarter boundary falls at
-    # 0, 14, 28 and 42 minutes of elapsed time. The boundary is the
-    # *start* of the next period, so 14 minutes in is still the first
-    # quarter's last moment and 14.1 minutes in is the second quarter.
+    # A quarter takes 12 minutes of clock time plus the stoppages, so a
+    # period boundary falls at roughly 16, 32 and 48 minutes of elapsed
+    # time. The boundary is the *start* of the next period.
     elapsed = float(minutes_since_tipoff)
-    boundaries = [
-        QUARTER_MINUTES + BREAK_MINUTES,
-        2 * (QUARTER_MINUTES + BREAK_MINUTES),
-        3 * (QUARTER_MINUTES + BREAK_MINUTES),
-    ]
+    step = QUARTER_MINUTES + BREAK_MINUTES + STOPPAGE_MINUTES
+    boundaries = [step, 2 * step, 3 * step]
     for index, boundary in enumerate(boundaries):
         if elapsed < boundary:
             return index + 1
@@ -163,13 +165,25 @@ class ScoreTracker:
         return self._scores.get(self.key_for(away_abbr, home_abbr))
 
     def period_for(self, away_abbr: str, home_abbr: str) -> Optional[int]:
-        """The period a game is in, from the feed or derived from the clock.
+        """The period a game is in, from a real source or from the clock.
 
-        The feeds are unreliable: the sports WebSocket frequently reports
-        ``period=None`` and no clock, and the REST scoreboard is only
-        consulted on a reconnect. The halftime cutoff needs *some* signal,
-        so when the feed is silent the period is derived from the time
-        since tip-off.
+        The sources are tried in order of reliability:
+
+        1. the sports WebSocket frame,
+        2. the REST scoreboard (API Ninjas, then ESPN),
+        3. the tip-off clock, as a last resort.
+
+        The clock is only a fallback because it is a rough estimate: it
+        assumes a 12-minute quarter plus a fixed break, and it ignores
+        the real stoppages (timeouts, free throws, reviews, the halftime
+        show) that make a game run well past its nominal length. At 90
+        minutes past tip-off it can be a whole period out.
+
+        So it is deliberately biased: it reports the *earliest* period the
+        elapsed time could be in, never a later one. A game that is
+        actually in Q3 is never claimed to be in Q1, so the halftime
+        cutoff errs towards stopping the trade, not towards allowing a
+        late one.
 
         The derived value is returned only when the game is actually
         under way - before tip-off there is no period to speak of, and

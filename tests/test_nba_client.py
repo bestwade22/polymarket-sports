@@ -91,3 +91,74 @@ def test_an_empty_espn_payload_yields_no_scores():
     client.session = FakeSession({"events": []})
 
     assert client.fetch_espn_scores("nba") == {}
+
+
+# --- the ESPN fallback is per game -------------------------------------------
+
+
+def _ninjas_games(period: Any, status: str = "in_progress") -> list[dict[str, Any]]:
+    return [
+        {
+            "game_id": "401909994",
+            "status": status,
+            "period": period,
+            "clock": None,
+            "home_score": "110",
+            "away_score": "105",
+        }
+    ]
+
+
+def test_espn_fills_in_a_missing_period_for_a_live_game():
+    # API Ninjas reported the game as live but with no period. The ESPN
+    # fallback used to be per-slate: it only ran when *no* game was live,
+    # so one game with period=None left every game without a period.
+    client = NbaClient(api_key="test")
+    client.fetch_games = lambda league="nba": _ninjas_games(None)  # type: ignore[assignment]
+    client.fetch_espn_scores = lambda league="nba": {  # type: ignore[assignment]
+        "401909994": {"period": 3, "clock": "4:12"}
+    }
+
+    scores = client.fetch_live_score("nba")
+
+    assert scores["401909994"]["period"] == 3
+    assert scores["401909994"]["clock"] == "4:12"
+
+
+def test_a_game_with_a_period_does_not_ask_espn():
+    client = NbaClient(api_key="test")
+    client.fetch_games = lambda league="nba": _ninjas_games(2)  # type: ignore[assignment]
+
+    def _should_not_run(league="nba"):
+        raise AssertionError("ESPN should not be consulted")
+
+    client.fetch_espn_scores = _should_not_run  # type: ignore[assignment]
+
+    scores = client.fetch_live_score("nba")
+
+    assert scores["401909994"]["period"] == 2
+
+
+def test_espn_does_not_overwrite_a_period_that_is_already_known():
+    client = NbaClient(api_key="test")
+    client.fetch_games = lambda league="nba": _ninjas_games(2)  # type: ignore[assignment]
+    client.fetch_espn_scores = lambda league="nba": {  # type: ignore[assignment]
+        "401909994": {"period": 4, "clock": "1:00"}
+    }
+
+    scores = client.fetch_live_score("nba")
+
+    assert scores["401909994"]["period"] == 2
+
+
+def test_espn_is_still_used_when_no_game_is_live_at_all():
+    client = NbaClient(api_key="test")
+    client.fetch_games = lambda league="nba": []  # type: ignore[assignment]
+    client.fetch_espn_scores = lambda league="nba": {  # type: ignore[assignment]
+        "401909994": {"period": 3, "clock": "4:12"}
+    }
+
+    scores = client.fetch_live_score("nba")
+
+    assert scores["401909994"]["period"] == 3
+

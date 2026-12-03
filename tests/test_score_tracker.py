@@ -159,8 +159,8 @@ def test_the_derived_period_moves_with_the_clock():
         ]
     )
 
-    # 30 minutes in is the third quarter.
-    assert tracker.period_for("nyk", "tor") == 3
+    # 30 minutes in is the second quarter - the third starts at 36.
+    assert tracker.period_for("nyk", "tor") == 2
 
 
 def test_the_feed_period_wins_over_the_derived_one():
@@ -213,15 +213,17 @@ def test_no_period_for_an_untracked_game():
 
 
 def test_the_period_boundaries_are_right():
-    # A quarter is 12 minutes and each break adds about 2, so the
-    # boundaries fall at 14, 28 and 42 minutes.
+    # A quarter is 12 minutes of clock, plus the break and the stoppages,
+    # so the boundaries fall at 18, 36 and 54 minutes. The boundaries are
+    # deliberately late: the estimate must never claim a game is in an
+    # earlier period than it really is.
     assert period_from_elapsed(0) == 1
-    assert period_from_elapsed(13.9) == 1
-    assert period_from_elapsed(14) == 2
-    assert period_from_elapsed(27.9) == 2
-    assert period_from_elapsed(28) == 3
-    assert period_from_elapsed(41.9) == 3
-    assert period_from_elapsed(42) == 4
+    assert period_from_elapsed(17.9) == 1
+    assert period_from_elapsed(18) == 2
+    assert period_from_elapsed(35.9) == 2
+    assert period_from_elapsed(36) == 3
+    assert period_from_elapsed(53.9) == 3
+    assert period_from_elapsed(54) == 4
     assert period_from_elapsed(91) == 4
 
 

@@ -199,8 +199,12 @@ class NbaClient:
     def fetch_live_score(self, league: str = "nba") -> dict[str, dict[str, Any]]:
         """Live score for every in-progress game, keyed by game id.
 
-        Uses the public ESPN scoreboard as a fallback when API Ninjas reports
-        no live period for a game.
+        The ESPN scoreboard is a per-game fallback: whenever API Ninjas
+        reports a live game with no period, ESPN is consulted for that
+        game's period and clock. Falling back per-slate instead (only
+        when *no* game is live) meant a single API Ninjas game with
+        ``period=None`` left every game without a period, and the
+        halftime cutoff had no signal to work with.
         """
         scores: dict[str, dict[str, Any]] = {}
         for game in self.fetch_games(league):
@@ -214,6 +218,23 @@ class NbaClient:
                 "status": game.get("status"),
                 "source": "api_ninjas",
             }
+
+        # Fill the gaps from ESPN, per game. Only the games that are
+        # actually missing a period are worth a second look.
+        missing = [
+            game_id for game_id, score in scores.items() if not score.get("period")
+        ]
+        if missing:
+            espn = self.fetch_espn_scores(league)
+            for game_id in missing:
+                fallback = espn.get(game_id)
+                if not fallback:
+                    continue
+                score = scores[game_id]
+                score["period"] = fallback.get("period")
+                score["clock"] = score.get("clock") or fallback.get("clock")
+                score["source"] = "api_ninjas+espn"
+
         if scores:
             return scores
         return self.fetch_espn_scores(league)

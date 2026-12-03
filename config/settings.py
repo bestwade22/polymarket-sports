@@ -301,6 +301,21 @@ class Settings:
     # How many heartbeat lines the listener keeps in its DynamoDB health
     # record. The dashboard shows the most recent ones.
     listener_health_log_lines: int = _env_int("LISTENER_HEALTH_LOG_LINES", 20)
+    # How often the listener polls the CLOB REST book for the current
+    # price of every monitored token.
+    #
+    # The market WebSocket is a push feed, so a price move that happens
+    # while the socket is quiet is invisible until some other frame
+    # arrives. The poll closes that gap. It is deliberately much tighter
+    # than SNAPSHOT_INTERVAL_MINUTES: the snapshot interval is about
+    # picking up newly armed games, while this is about reacting to a
+    # price move - a price that drops 50% is worth catching within
+    # seconds, not minutes.
+    price_poll_interval_seconds: int = _env_int("PRICE_POLL_INTERVAL_SECONDS", 15)
+    # How often the REST scoreboard is polled for the live period. The
+    # period only changes every few minutes, so it does not need the same
+    # cadence as the price poll.
+    score_refresh_interval_seconds: int = _env_int("SCORE_REFRESH_INTERVAL_SECONDS", 60)
 
 
 settings = Settings()

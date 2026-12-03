@@ -557,6 +557,12 @@ Resources:
             - {Name: SLATE_RETENTION_DAYS, Value: !Ref SlateRetentionDays}
             - {Name: LOG_RETENTION_DAYS, Value: !Ref LogRetentionDays}
             - {Name: BATCH_RETENTION_DAYS, Value: !Ref BatchRetentionDays}
+            # The REST price poll is the backstop for a price move that
+            # happens while the market WebSocket is quiet. It runs on its
+            # own, tight interval - a price that falls 50% is worth
+            # catching within seconds, not minutes.
+            - {Name: PRICE_POLL_INTERVAL_SECONDS, Value: "15"}
+            - {Name: SCORE_REFRESH_INTERVAL_SECONDS, Value: "60"}
           LogConfiguration:
             LogDriver: awslogs
             Options:
