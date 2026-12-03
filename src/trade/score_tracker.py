@@ -12,6 +12,7 @@ Nothing here gates a trade - the trigger rule never requires a score.
 """
 
 import logging
+import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -19,6 +20,52 @@ from config.settings import settings
 from src.utils.market_parser import parse_float
 
 logger = logging.getLogger(__name__)
+
+# The length of an NBA quarter, in minutes. Overtime periods are not
+# counted: the halftime cutoff is only ever about the first half.
+QUARTER_MINUTES = 12
+
+# How long the break between quarters lasts, in minutes. It is added to
+# the elapsed time so that a game 25 minutes past tip-off is still in the
+# first quarter rather than the second.
+BREAK_MINUTES = 2
+
+
+def period_from_elapsed(minutes_since_tipoff: Optional[float]) -> Optional[int]:
+    """The NBA period a game is in, derived from the time since tip-off.
+
+    This is the fallback for when the score feeds are silent: the sports
+    WebSocket often reports ``period=None`` and no clock, and the REST
+    scoreboard is only consulted on a reconnect. Without this, the
+    halftime cutoff has no signal to work with and the bot can trade well
+    into the second half.
+
+    The estimate is deliberately conservative - it returns the *later* of
+    the two plausible periods when the break is ambiguous, so a trade is
+    never allowed on the assumption that the game is earlier than it
+    really is.
+    """
+    if minutes_since_tipoff is None:
+        return None
+    if minutes_since_tipoff < 0:
+        return None
+
+    # Each period runs 12 minutes, and each break between periods adds
+    # roughly 2 minutes of stoppage. So a quarter boundary falls at
+    # 0, 14, 28 and 42 minutes of elapsed time. The boundary is the
+    # *start* of the next period, so 14 minutes in is still the first
+    # quarter's last moment and 14.1 minutes in is the second quarter.
+    elapsed = float(minutes_since_tipoff)
+    boundaries = [
+        QUARTER_MINUTES + BREAK_MINUTES,
+        2 * (QUARTER_MINUTES + BREAK_MINUTES),
+        3 * (QUARTER_MINUTES + BREAK_MINUTES),
+    ]
+    for index, boundary in enumerate(boundaries):
+        if elapsed < boundary:
+            return index + 1
+    return 4
+
 
 
 @dataclass
@@ -79,6 +126,10 @@ class ScoreTracker:
         # Games the listener is monitoring, keyed by the schedule game id, so
         # a REST score can be matched to the right (away, home) pair.
         self._game_ids: dict[str, tuple[str, str]] = {}
+        # The tip-off time of each monitored game, keyed by the same
+        # (away, home) pair. It lets the period be derived when the score
+        # feeds report none.
+        self._start_ts: dict[tuple[str, str], int] = {}
 
     def track_games(self, games: list[dict[str, Any]]) -> None:
         """Remember the monitored games so REST scores can be matched.
@@ -96,11 +147,45 @@ class ScoreTracker:
                 continue
             self._game_ids[game_id] = (away, home)
 
+            # Remember the tip-off time so the period can be derived from
+            # the elapsed time when the feeds report no period.
+            start_ts = game.get("start_ts")
+            if start_ts is not None:
+                try:
+                    self._start_ts[(away, home)] = int(float(start_ts))
+                except (TypeError, ValueError):
+                    continue
+
     def key_for(self, away_abbr: str, home_abbr: str) -> tuple[str, str]:
         return (_abbr(away_abbr), _abbr(home_abbr))
 
     def get(self, away_abbr: str, home_abbr: str) -> Optional[LiveScore]:
         return self._scores.get(self.key_for(away_abbr, home_abbr))
+
+    def period_for(self, away_abbr: str, home_abbr: str) -> Optional[int]:
+        """The period a game is in, from the feed or derived from the clock.
+
+        The feeds are unreliable: the sports WebSocket frequently reports
+        ``period=None`` and no clock, and the REST scoreboard is only
+        consulted on a reconnect. The halftime cutoff needs *some* signal,
+        so when the feed is silent the period is derived from the time
+        since tip-off.
+
+        The derived value is returned only when the game is actually
+        under way - before tip-off there is no period to speak of, and
+        the trigger's own tip-off check handles that case.
+        """
+        score = self.get(away_abbr, home_abbr)
+        if score is not None and score.period:
+            return score.period
+
+        start_ts = self._start_ts.get(self.key_for(away_abbr, home_abbr))
+        if start_ts is None:
+            return None
+        elapsed = (time.time() - start_ts) / 60.0
+        if elapsed < 0:
+            return None
+        return period_from_elapsed(elapsed)
 
     def apply_sports_frame(self, payload: dict[str, Any]) -> Optional[LiveScore]:
         """Apply one frame from the sports WebSocket.

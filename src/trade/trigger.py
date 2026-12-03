@@ -135,9 +135,16 @@ def evaluate_trigger(
             details={"minutes_since_tipoff": round(minutes_since_tipoff, 2)},
         )
 
-    if elapsed_minutes is None and period is not None and stop_after_period > 0:
-        # Period 1 = first half, 2 = halftime. Stop once the period has
-        # reached the configured cutoff.
+    if period is not None and stop_after_period > 0:
+        # Period 1 = first quarter, 2 = second quarter, 3 = third quarter.
+        # The cutoff is 2, so period 3 is already the second half.
+        #
+        # This check must NOT be conditioned on ``elapsed_minutes``: the
+        # period is the authoritative "which half are we in" signal, and
+        # the tip-off clock is only a fallback for when the score feed is
+        # silent. Gating it behind ``elapsed_minutes is None`` meant a
+        # game with a known period but no elapsed feed never hit the
+        # halftime cutoff at all.
         if period >= stop_after_period + 1:
             return TriggerDecision(
                 False,

@@ -206,6 +206,100 @@ def test_the_rest_score_fallback_is_used():
     assert nba.calls == 1
 
 
+# --- the price poll ---------------------------------------------------------
+
+
+def test_the_poll_fires_a_trigger_that_the_websocket_missed():
+    # The market WebSocket is a push feed: a price move that happens while
+    # it is quiet is invisible. The 2026-12-03 Nuggets trade fired at 0.08
+    # instead of 0.35 because the 0.35 tick was never seen. Polling the
+    # REST book closes that gap.
+    clob = FakeClob({"token-phi": (0.30, 0.32), "token-bkn": (0.68, 0.70)})
+    listener, store, queue = _listener(clob=clob)
+
+    polled = asyncio.run(listener.poll_prices())
+
+    assert polled == 2
+    assert len(queue.published) == 1
+    assert queue.published[0]["type"] == "trigger"
+    assert queue.published[0]["trigger_price"] == 0.30
+
+
+def test_the_poll_updates_the_local_book():
+    clob = FakeClob({"token-phi": (0.30, 0.32), "token-bkn": (0.68, 0.70)})
+    listener, store, queue = _listener(clob=clob)
+
+    asyncio.run(listener.poll_prices())
+
+    assert listener.books.best_bid("token-phi") == 0.30
+    assert listener.books.best_ask("token-bkn") == 0.70
+
+
+def test_the_poll_refreshes_the_scores():
+    nba = FakeNba(
+        {
+            "nba-20261116-phi-bkn": {
+                "home_score": 55,
+                "away_score": 50,
+                "period": 3,
+                "clock": "4:12",
+                "status": "in_progress",
+            }
+        }
+    )
+    listener, store, queue = _listener(nba=nba)
+
+    asyncio.run(listener.poll_prices())
+
+    assert nba.calls == 1
+
+
+def test_the_poll_survives_a_rest_failure():
+    class BrokenClob(FakeClob):
+        def get_bid_ask(self, token_id: str) -> dict[str, Any]:
+            raise RuntimeError("network down")
+
+    listener, store, queue = _listener(clob=BrokenClob())
+
+    polled = asyncio.run(listener.poll_prices())
+
+    # The failure is logged and the poll carries on with the next token.
+    assert polled == 0
+    assert queue.published == []
+
+
+def test_the_poll_does_nothing_without_armed_games():
+    listener, store, queue = _listener(games=[])
+    listener.games = []
+
+    polled = asyncio.run(listener.poll_prices())
+
+    assert polled == 0
+
+
+def test_the_poll_blocks_a_trade_past_the_halftime_cutoff():
+    # The period comes from the REST scoreboard, so a trade in the second
+    # half is refused even when the score arrives late.
+    nba = FakeNba(
+        {
+            "nba-20261116-phi-bkn": {
+                "home_score": 55,
+                "away_score": 50,
+                "period": 3,
+                "clock": "4:12",
+                "status": "in_progress",
+            }
+        }
+    )
+    clob = FakeClob({"token-phi": (0.30, 0.32), "token-bkn": (0.68, 0.70)})
+    listener, store, queue = _listener(clob=clob, nba=nba)
+
+    asyncio.run(listener.poll_prices())
+
+    assert queue.published == []
+
+
+
 def test_a_score_refresh_failure_is_not_fatal():
     class BrokenNba(FakeNba):
         def fetch_live_score(self, league: str = "nba") -> dict[str, dict[str, Any]]:

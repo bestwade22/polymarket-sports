@@ -4,7 +4,9 @@ The sports feed broadcasts every league, so the NBA filter and the
 team-abbreviation join key are the parts worth pinning down.
 """
 
-from src.trade.score_tracker import ScoreTracker
+import time
+
+from src.trade.score_tracker import ScoreTracker, period_from_elapsed
 
 
 def test_nba_frames_are_tracked():
@@ -120,3 +122,110 @@ def test_rest_scores_match_a_tracked_game_id():
     assert score is not None
     assert score.away_score == 61
     assert score.period == 3
+
+
+# --- the period fallback ----------------------------------------------------
+
+
+def test_the_period_is_derived_from_the_tip_off_time():
+    # The feeds are frequently silent (period=None, no clock). The period
+    # is then derived from the time since tip-off, so the halftime cutoff
+    # still has a signal to work with.
+    tracker = ScoreTracker()
+    tracker.track_games(
+        [
+            {
+                "game_id": "20024130",
+                "away_abbr": "nyk",
+                "home_abbr": "tor",
+                "start_ts": int(time.time()) - 5 * 60,
+            }
+        ]
+    )
+
+    assert tracker.period_for("nyk", "tor") == 1
+
+
+def test_the_derived_period_moves_with_the_clock():
+    tracker = ScoreTracker()
+    tracker.track_games(
+        [
+            {
+                "game_id": "20024130",
+                "away_abbr": "nyk",
+                "home_abbr": "tor",
+                "start_ts": int(time.time()) - 30 * 60,
+            }
+        ]
+    )
+
+    # 30 minutes in is the third quarter.
+    assert tracker.period_for("nyk", "tor") == 3
+
+
+def test_the_feed_period_wins_over_the_derived_one():
+    tracker = ScoreTracker()
+    tracker.track_games(
+        [
+            {
+                "game_id": "20024130",
+                "away_abbr": "nyk",
+                "home_abbr": "tor",
+                "start_ts": int(time.time()) - 5 * 60,
+            }
+        ]
+    )
+    tracker.apply_sports_frame(
+        {
+            "leagueAbbreviation": "nba",
+            "awayTeam": "NYK",
+            "homeTeam": "TOR",
+            "period": "2",
+            "clock": "3:21",
+            "live": True,
+        }
+    )
+
+    # The feed says Q2 even though the clock would say Q1.
+    assert tracker.period_for("nyk", "tor") == 2
+
+
+def test_no_period_before_tipoff():
+    tracker = ScoreTracker()
+    tracker.track_games(
+        [
+            {
+                "game_id": "20024130",
+                "away_abbr": "nyk",
+                "home_abbr": "tor",
+                "start_ts": int(time.time()) + 60 * 60,
+            }
+        ]
+    )
+
+    assert tracker.period_for("nyk", "tor") is None
+
+
+def test_no_period_for_an_untracked_game():
+    tracker = ScoreTracker()
+
+    assert tracker.period_for("nyk", "tor") is None
+
+
+def test_the_period_boundaries_are_right():
+    # A quarter is 12 minutes and each break adds about 2, so the
+    # boundaries fall at 14, 28 and 42 minutes.
+    assert period_from_elapsed(0) == 1
+    assert period_from_elapsed(13.9) == 1
+    assert period_from_elapsed(14) == 2
+    assert period_from_elapsed(27.9) == 2
+    assert period_from_elapsed(28) == 3
+    assert period_from_elapsed(41.9) == 3
+    assert period_from_elapsed(42) == 4
+    assert period_from_elapsed(91) == 4
+
+
+def test_the_period_derivation_needs_a_time():
+    assert period_from_elapsed(None) is None
+    assert period_from_elapsed(-5) is None
+

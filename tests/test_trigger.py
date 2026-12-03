@@ -74,6 +74,23 @@ def test_period_two_still_triggers():
     assert decision.fired
 
 
+def test_the_period_cutoff_applies_even_with_an_elapsed_feed():
+    # The period is the authoritative "which half are we in" signal. It
+    # used to be gated behind ``elapsed_minutes is None``, so a game with
+    # a known period but no elapsed feed never hit the halftime cutoff.
+    decision = T.evaluate_trigger(
+        **{**BASE, "period": 3, "elapsed_minutes": 40.0, "stop_after_period": 2}
+    )
+    assert not decision.fired
+    assert decision.reason == T.AFTER_CUTOFF
+
+
+def test_the_period_cutoff_applies_with_no_elapsed_feed():
+    decision = T.evaluate_trigger(**{**BASE, "period": 4, "stop_after_period": 2})
+    assert not decision.fired
+    assert decision.reason == T.AFTER_CUTOFF
+
+
 def test_not_monitored_team():
     decision = T.evaluate_trigger(**{**BASE, "team": "Nets"})
     assert not decision.fired

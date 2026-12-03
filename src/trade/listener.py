@@ -55,7 +55,7 @@ from src.api.nba_client import NbaClient
 from src.api.queue_client import TradeQueue
 from src.trade.book_tracker import BookTracker
 from src.trade.score_tracker import ScoreTracker
-from src.trade.trigger import TriggerDecision, evaluate_trigger
+from src.trade.trigger import AFTER_CUTOFF, TriggerDecision, evaluate_trigger
 from src.utils.game_clock import game_clock_label, parse_clock
 
 logger = logging.getLogger(__name__)
@@ -494,12 +494,29 @@ class Listener:
 
         decision = self.build_decision(game, team, best_bid, best_ask)
         if not decision.fired:
-            logger.debug(
-                "listener: trigger not fired for %s (%s): %s",
-                slug,
-                team,
-                decision.reason,
-            )
+            # A tick that met the price condition but was blocked by
+            # another rule (most often the halftime cutoff) is logged at
+            # INFO, not DEBUG: it is the difference between "the price
+            # never got there" and "the price got there and we said no".
+            if decision.reason == AFTER_CUTOFF:
+                logger.warning(
+                    "listener: price qualified but the cutoff blocked the trade for %s (%s): "
+                    "bid=%s threshold=%s period=%s",
+                    slug,
+                    team,
+                    "%.4f" % best_bid if best_bid is not None else "-",
+                    "%.4f" % decision.threshold if decision.threshold is not None else "-",
+                    decision.details.get("period")
+                    or decision.details.get("minutes_since_tipoff")
+                    or "-",
+                )
+            else:
+                logger.debug(
+                    "listener: trigger not fired for %s (%s): %s",
+                    slug,
+                    team,
+                    decision.reason,
+                )
             return
 
         await self.fire(game, decision, best_ask)
@@ -515,7 +532,12 @@ class Listener:
         score = self.scores.get(
             str(game.get("away_abbr") or ""), str(game.get("home_abbr") or "")
         )
-        period = score.period if score else None
+        # The period is taken from the feed when it has one and derived
+        # from the tip-off time when it does not, so the dashboard shows a
+        # game time even when the score feeds are silent.
+        period = self.scores.period_for(
+            str(game.get("away_abbr") or ""), str(game.get("home_abbr") or "")
+        )
         clock = score.clock if score else None
         return {
             "period": period,
@@ -533,6 +555,13 @@ class Listener:
         """Build the trigger decision for a game/tick."""
         now = int(time.time())
         score = self.scores.get(
+            str(game.get("away_abbr") or ""), str(game.get("home_abbr") or "")
+        )
+        # The period comes from the score feed when it has one, and is
+        # derived from the tip-off time when it does not. The feeds are
+        # frequently silent, and without a fallback the halftime cutoff
+        # has no signal to work with.
+        period = self.scores.period_for(
             str(game.get("away_abbr") or ""), str(game.get("home_abbr") or "")
         )
         opponent = game.get("opponent_team")
@@ -568,7 +597,7 @@ class Listener:
             min_price=settings.trigger_min_price,
             max_price=settings.trigger_max_price,
             elapsed_minutes=None,
-            period=score.period if score else None,
+            period=period,
         )
 
     async def fire(
@@ -666,12 +695,14 @@ class Listener:
             },
         )
         logger.warning(
-            "listener: TRIGGER fired for %s: %s at %.4f (pre-game %.4f, threshold %.4f)",
+            "listener: TRIGGER fired for %s: %s at %.4f (pre-game %.4f, threshold %.4f) "
+            "game_time=%s",
             slug,
             decision.monitored_team,
             decision.trigger_price or 0.0,
             decision.pre_game_mid or 0.0,
             decision.threshold or 0.0,
+            state["game_clock"] or "unknown",
         )
         # The trigger is only meaningful if it fired while the listener was
         # supposed to be up, so state that explicitly rather than leaving
@@ -957,8 +988,65 @@ class Listener:
                 raise
             except Exception as exc:  # noqa: BLE001
                 logger.warning("listener: subscription refresh failed: %s", exc)
+            await self.poll_prices()
             self.log_heartbeat()
             self.flush_lowest_prices()
+
+    async def poll_prices(self) -> int:
+        """Poll the CLOB REST book and the REST scoreboard.
+
+        The market WebSocket is a push feed: the listener only sees a price
+        when the feed pushes one. If the socket is quiet - or if the push
+        for a token was missed during a reconnect - a price move is
+        invisible until some unrelated frame arrives.
+
+        That is exactly what happened on 2026-12-03: the heartbeat showed
+        a bid of 0.71 and the next thing in the log was a trigger at 0.08.
+        The 0.35 tick the rule was waiting for was never seen, so the bot
+        bought at 0.08 instead.
+
+        Polling the REST book closes that gap: the current price is
+        fetched for every monitored token and evaluated, so a move that
+        happened while the socket was quiet is still acted on. The score
+        refresh does the same for the period, which is what the halftime
+        cutoff needs.
+
+        Returns the number of tokens polled.
+        """
+        tokens = self.token_ids()
+        if not tokens:
+            return 0
+
+        # The scores first: the period decides whether the game is still
+        # tradeable at all.
+        try:
+            await asyncio.to_thread(self.refresh_scores)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("listener: score refresh failed: %s", exc)
+
+        polled = 0
+        for token_id in tokens:
+            try:
+                live = await asyncio.to_thread(self.clob.get_bid_ask, token_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("listener: price poll failed for %s: %s", token_id, exc)
+                continue
+            best_bid = live.get("best_bid")
+            best_ask = live.get("best_ask")
+            if best_bid is None and best_ask is None:
+                continue
+            self.books.set_top_of_book(token_id, best_bid, best_ask)
+            polled += 1
+            try:
+                await self.evaluate_token(token_id)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("listener: evaluation failed for %s: %s", token_id, exc)
+
+        if polled:
+            logger.info("listener: polled %d token(s) from the CLOB REST book", polled)
+        return polled
 
     def log_heartbeat(self) -> None:
         """Log the listener's current state.
