@@ -322,8 +322,10 @@ kept - an item is written once and read when the dashboard asks for it. The
 slate is also the smallest thing stored; the log lines are the
 highest-volume item, and they keep their own 30-day clock.
 
-**Keep `DRY_RUN=true` until paper trading has validated the edge.** Holding
-a losing position to resolution is a 100% loss on that share, so the
+**Live trading is on (`DRY_RUN=false`).** Orders are real CLOB orders paid
+for with real money. To go back to paper trading, set `DRY_RUN=true` in
+the secret (no redeploy needed) or in `.env` for local runs. Holding a
+losing position to resolution is a 100% loss on that share, so the
 strategy's expected value depends on how often the favourite recovers.
 
 ## Tests

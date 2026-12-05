@@ -61,8 +61,14 @@ Parameters:
       pasted into GitHub.
   DryRun:
     Type: String
-    Default: "true"
+    Default: "false"
     AllowedValues: ["true", "false"]
+    Description: >-
+      When "false" the bot places real CLOB orders with real money.
+      When "true" every order is simulated and no funds move.
+      The value is written into the secret (when the stack creates its own)
+      and into the DRY_RUN environment variable of every Lambda and the
+      Fargate listener.
   ShareCount:
     Type: Number
     Default: 5

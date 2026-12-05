@@ -233,6 +233,11 @@ jobs:
           # Optional: reserved concurrency for the trade worker. Unset
           # means no reservation (the stack default of 0).
           TRADE_WORKER_CONCURRENCY: ${{ vars.TRADE_WORKER_CONCURRENCY }}
+          # Live trading switch. "false" places real orders with real
+          # money; "true" simulates every order. Defaults to live.
+          # Set a repository variable named DRY_RUN to switch modes
+          # without editing this workflow.
+          DRY_RUN: ${{ vars.DRY_RUN || 'false' }}
         run: |
           set -euo pipefail
 
@@ -252,7 +257,7 @@ jobs:
             # An IAM resource cannot be derived from the image URI, which
             # has no "arn:" prefix.
             "EcrRepositoryName=${ECR_REPOSITORY}"
-            "DryRun=true"
+            "DryRun=${DRY_RUN}"
           )
 
           # Name -> value pairs for the optional parameters.

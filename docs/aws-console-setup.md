@@ -234,7 +234,7 @@ The secret must contain these keys:
 ```
 
 `SIGNATURE_TYPE` is optional (defaults to `1`), and `DRY_RUN` is optional
-(the deploy passes `true` unless you change it). Extra keys — such as the
+(the deploy passes `false` unless you change it). Extra keys — such as the
 `GITHUB_PAT` in the `polymarket-trader` secret — are ignored.
 
 The `polymarket-trader` secret already has all of these. To find its ARN:
@@ -495,7 +495,8 @@ present in the secret. If nothing arrives, check the function's log for
 
 ## Step 8 — Going live
 
-`DRY_RUN` is `true` in the deploy, so no real orders are placed. To trade
-for real, set `"DRY_RUN": "false"` **in the secret** — no redeploy needed.
-Keep it on paper until the edge has been validated over real games: holding
-a losing position to resolution is a 100% loss on that share.
+`DRY_RUN` is `false` in the deploy, so real orders are placed. To go back
+to paper trading, set `"DRY_RUN": "true"` **in the secret** — no redeploy
+needed. Keep it on paper whenever you want to validate a change without
+real money: holding a losing position to resolution is a 100% loss on
+that share.
