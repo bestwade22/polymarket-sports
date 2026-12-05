@@ -79,7 +79,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         logger.error("dashboard-api: FAILED to load secrets: %s", e, exc_info=True)
         return _response(500, {"error": "Failed to load secrets"})
 
-    from src.analysis.exporter import build_dashboard
+    from src.analysis.exporter import build_dashboard, fetch_results
 
     params = _query_params(event or {})
     day = _parse_date(params.get("date"))
@@ -98,7 +98,12 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
 
     try:
         logger.info("dashboard-api: building for %s", day)
-        payload = build_dashboard(day)
+        # The finished games of the slate, so a trade whose game is over is
+        # settled and shown as a win or a loss. A failure here leaves the
+        # trades pending - it must not fail the page.
+        results = fetch_results(day)
+        logger.info("dashboard-api: %d finished game(s) for %s", len(results), day)
+        payload = build_dashboard(day, results=results)
         logger.info("dashboard-api: built, %d games %d trades %d logs",
                    len(payload.get("games") or []),
                    len(payload.get("trades") or []),
@@ -122,7 +127,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         try:
             live = fetch_live_prices(payload.get("games") or [])
             logger.info("dashboard-api: got live prices for %d games", len(live))
-            payload = build_dashboard(day, live_prices=live)
+            payload = build_dashboard(day, live_prices=live, results=results)
         except Exception as exc:  # noqa: BLE001
             logger.warning("dashboard-api: WARNING live price fetch failed: %s", exc)
             # Continue without live prices, don't fail the whole response

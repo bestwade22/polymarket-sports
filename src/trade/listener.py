@@ -55,7 +55,12 @@ from src.api.nba_client import NbaClient
 from src.api.queue_client import TradeQueue
 from src.trade.book_tracker import BookTracker
 from src.trade.score_tracker import ScoreTracker
-from src.trade.trigger import AFTER_CUTOFF, TriggerDecision, evaluate_trigger
+from src.trade.trigger import (
+    AFTER_CUTOFF,
+    TriggerDecision,
+    evaluate_trigger,
+    is_before_cutoff,
+)
 from src.utils.game_clock import game_clock_label, parse_clock
 
 logger = logging.getLogger(__name__)
@@ -251,6 +256,12 @@ class Listener:
         # The live game state (period, clock) when each game's low-water
         # mark was set.
         self._lowest_bid_state: dict[str, dict[str, Any]] = {}
+        # The same, restricted to the ticks that happened while the
+        # halftime cutoff still permitted a trade. This is the low the
+        # dashboard reports as "lowest seen before the cutoff".
+        self._lowest_bid_first_half: dict[str, float] = {}
+        self._lowest_bid_first_half_ts: dict[str, int] = {}
+        self._lowest_bid_first_half_state: dict[str, dict[str, Any]] = {}
         self._lowest_dirty: set[str] = set()
         # The listener's own health record, mirrored into DynamoDB so the
         # dashboard can show it without reading the ECS log group.
@@ -367,6 +378,18 @@ class Listener:
         every tick, so it keeps the running minimum for the monitored team
         and writes it back to DynamoDB so the dashboard can show it.
 
+        Two minimums are kept, because they answer different questions:
+
+        ``lowest_bid`` (whole game)
+            The lowest bid at any point in the game.
+
+        ``lowest_bid_first_half`` (before the cutoff)
+            The lowest bid seen while the halftime cutoff still permitted a
+            trade. This is the number that says "how far did it fall before
+            it was too late to act on it", which is the question the
+            dashboard's cutoff column is asking. A price that bottoms out
+            in Q3 is not a tradeable dip, so it must not be reported as one.
+
         The minimum is kept in memory and flushed on a timer (and on the
         trigger) rather than on every tick - writing on every tick would
         put the listener in a hot loop against DynamoDB.
@@ -379,25 +402,46 @@ class Listener:
             return
 
         price = float(best_bid)
+        state = self.game_state(game)
+
+        # The whole-game low-water mark.
         current = self._lowest_bids.get(slug)
-        if current is not None and price >= current:
+        if current is None or price < current:
+            self._lowest_bids[slug] = price
+            self._lowest_bid_ts[slug] = int(time.time())
+            # The game state at the moment the low-water mark was set, so the
+            # dashboard can show *when in the game* the price bottomed.
+            self._lowest_bid_state[slug] = state
+            self._lowest_dirty.add(slug)
+
+            logger.info(
+                "listener: lowest bid for %s (%s): %.4f at %s",
+                slug,
+                game.get("monitored_team"),
+                price,
+                state["game_clock"] or "unknown game time",
+            )
+
+        # The low-water mark before the halftime cutoff. A tick in the
+        # second half cannot become a trade, so it is tracked separately
+        # rather than being folded into the whole-game low.
+        if not is_before_cutoff(state.get("period"), settings.monitor_stop_after_period):
             return
 
-        self._lowest_bids[slug] = price
-        self._lowest_bid_ts[slug] = int(time.time())
-        # The game state at the moment the low-water mark was set, so the
-        # dashboard can show *when in the game* the price bottomed.
-        state = self.game_state(game)
-        self._lowest_bid_state[slug] = state
-        self._lowest_dirty.add(slug)
+        first_half = self._lowest_bid_first_half.get(slug)
+        if first_half is None or price < first_half:
+            self._lowest_bid_first_half[slug] = price
+            self._lowest_bid_first_half_ts[slug] = int(time.time())
+            self._lowest_bid_first_half_state[slug] = state
+            self._lowest_dirty.add(slug)
 
-        logger.info(
-            "listener: lowest bid for %s (%s): %.4f at %s",
-            slug,
-            game.get("monitored_team"),
-            price,
-            state["game_clock"] or "unknown game time",
-        )
+            logger.info(
+                "listener: lowest bid before the cutoff for %s (%s): %.4f at %s",
+                slug,
+                game.get("monitored_team"),
+                price,
+                state["game_clock"] or "unknown game time",
+            )
 
     def flush_lowest_prices(self) -> int:
         """Write the tracked lowest bids to DynamoDB.
@@ -416,16 +460,32 @@ class Listener:
                 continue
             try:
                 state = self._lowest_bid_state.get(slug) or {}
-                self.store.update_game(
-                    slug,
-                    {
-                        "lowest_bid": price,
-                        "lowest_bid_ts": self._lowest_bid_ts.get(slug),
-                        "lowest_bid_period": state.get("period"),
-                        "lowest_bid_clock": state.get("clock"),
-                        "lowest_bid_game_clock": state.get("game_clock"),
-                    },
-                )
+                updates = {
+                    "lowest_bid": price,
+                    "lowest_bid_ts": self._lowest_bid_ts.get(slug),
+                    "lowest_bid_period": state.get("period"),
+                    "lowest_bid_clock": state.get("clock"),
+                    "lowest_bid_game_clock": state.get("game_clock"),
+                }
+
+                # The pre-cutoff low-water mark is written only once it
+                # exists, so a game whose price never dipped before the
+                # cutoff keeps the field absent rather than reporting a
+                # second-half price as if it had been tradeable.
+                first_half = self._lowest_bid_first_half.get(slug)
+                if first_half is not None:
+                    first_state = self._lowest_bid_first_half_state.get(slug) or {}
+                    updates.update(
+                        {
+                            "lowest_bid_first_half": first_half,
+                            "lowest_bid_first_half_ts": self._lowest_bid_first_half_ts.get(slug),
+                            "lowest_bid_first_half_period": first_state.get("period"),
+                            "lowest_bid_first_half_clock": first_state.get("clock"),
+                            "lowest_bid_first_half_game_clock": first_state.get("game_clock"),
+                        }
+                    )
+
+                self.store.update_game(slug, updates)
                 written += 1
                 self._lowest_dirty.discard(slug)
             except Exception as exc:  # noqa: BLE001
@@ -675,16 +735,26 @@ class Listener:
         lowest = self._lowest_bids.get(slug)
         if lowest is not None:
             low_state = self._lowest_bid_state.get(slug) or {}
-            self.store.update_game(
-                slug,
-                {
-                    "lowest_bid": lowest,
-                    "lowest_bid_ts": self._lowest_bid_ts.get(slug),
-                    "lowest_bid_period": low_state.get("period"),
-                    "lowest_bid_clock": low_state.get("clock"),
-                    "lowest_bid_game_clock": low_state.get("game_clock"),
-                },
-            )
+            updates = {
+                "lowest_bid": lowest,
+                "lowest_bid_ts": self._lowest_bid_ts.get(slug),
+                "lowest_bid_period": low_state.get("period"),
+                "lowest_bid_clock": low_state.get("clock"),
+                "lowest_bid_game_clock": low_state.get("game_clock"),
+            }
+            first_half = self._lowest_bid_first_half.get(slug)
+            if first_half is not None:
+                first_state = self._lowest_bid_first_half_state.get(slug) or {}
+                updates.update(
+                    {
+                        "lowest_bid_first_half": first_half,
+                        "lowest_bid_first_half_ts": self._lowest_bid_first_half_ts.get(slug),
+                        "lowest_bid_first_half_period": first_state.get("period"),
+                        "lowest_bid_first_half_clock": first_state.get("clock"),
+                        "lowest_bid_first_half_game_clock": first_state.get("game_clock"),
+                    }
+                )
+            self.store.update_game(slug, updates)
         in_window = self.in_window()
         self.store.put_log(
             slug,
@@ -890,6 +960,20 @@ class Listener:
                     "order_id": entry.get("order_id"),
                 },
             )
+
+            # A filled SELL on the monitored token is the recovery sell
+            # filling: the position was exited at the pre-game price
+            # instead of being held to the resolution. That is what makes
+            # the trade's profit realised rather than pending, so it is
+            # recorded on the game.
+            if (
+                event_type == "trade"
+                and status in ("MATCHED", "FILLED")
+                and self._is_sell_entry(entry)
+                and asset_id == str(game.get("monitored_token_id") or "")
+            ):
+                self._record_sell_fill(slug, entry)
+
             if event_type == "trade" and status in ("MATCHED", "FILLED"):
                 try:
                     self.queue.publish_fill(
@@ -908,6 +992,40 @@ class Listener:
                     )
                 except Exception as exc:  # noqa: BLE001
                     logger.exception("listener: failed to publish fill for %s: %s", slug, exc)
+
+    @staticmethod
+    def _is_sell_entry(entry: dict[str, Any]) -> bool:
+        """Whether a user-socket trade entry is a sell.
+
+        The side is spelled ``SELL``/``BUY`` by the CLOB feed. An entry
+        without a side is not assumed to be a sell: mistaking a buy for a
+        sell would mark the recovery as filled when it never traded.
+        """
+        side = str(entry.get("side") or "").strip().upper()
+        return side in ("SELL", "S", "1")
+
+    def _record_sell_fill(self, slug: str, entry: dict[str, Any]) -> None:
+        """Record that the recovery sell filled on a game.
+
+        Best effort: a failure here must not stop the listener, because
+        losing the fill record only means the trade settles at its
+        resolution value instead of at the recovery price.
+        """
+        try:
+            matched = entry.get("size_matched") or entry.get("original_size") or 0
+            self.store.update_game(
+                slug,
+                {
+                    "sell_filled": True,
+                    "sell_filled_at": int(time.time()),
+                    "sell_filled_size": matched,
+                },
+            )
+            logger.info(
+                "listener: recovery sell filled for %s (size %s)", slug, matched
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("listener: could not record the sell fill for %s: %s", slug, exc)
 
     # --- run ---------------------------------------------------------------
 

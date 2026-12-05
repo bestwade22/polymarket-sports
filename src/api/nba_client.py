@@ -49,6 +49,31 @@ def _team_ref(team: Any) -> dict[str, Any]:
     }
 
 
+# The status values that mean "the game is over".
+#
+# API Ninjas reports ``final`` for a completed game. ESPN's *description*
+# is "Final", but the state is the reliable field, so the state is used
+# when it is present and the description is the fallback.
+_FINAL_STATUSES = {"final", "finished", "completed", "post", "ended"}
+_FINAL_DETAIL_STATUSES = {"final", "final/ot", "final/overtime", "after ot", "ended"}
+
+
+def _is_final_status(status: Any, detail: Any = None) -> bool:
+    """Whether a game status means the game is over.
+
+    Both the status and the human-readable detail are checked, because the
+    two sources spell it differently: API Ninjas uses ``final``, ESPN's
+    description is ``Final`` and ESPN's state is ``post``.
+    """
+    for value in (status, detail):
+        text = str(value or "").strip().lower()
+        if not text:
+            continue
+        if text in _FINAL_STATUSES or text in _FINAL_DETAIL_STATUSES:
+            return True
+    return False
+
+
 class NbaClient:
     """Read NBA schedule and standings."""
 
@@ -274,6 +299,114 @@ class NbaClient:
                 "status": (status.get("type") or {}).get("description"),
                 "source": "espn",
             }
+        return out
+
+    # --- final results -----------------------------------------------------
+
+    def fetch_final_results(
+        self,
+        league: str = "nba",
+        target_date: Optional[date] = None,
+    ) -> list[dict[str, Any]]:
+        """The finished games of one slate, with their final scores.
+
+        A game is *finished* when the feed reports a final status. The
+        moneyline market resolves on that same signal, so this is what
+        settles a trade.
+
+        API Ninjas is the primary source because it takes an ET date and
+        returns exactly that slate; ESPN is the fallback, and it is asked
+        for the same date.
+        """
+        games = self.fetch_games(league, target_date=target_date)
+        finals = [
+            g
+            for g in games
+            if _is_final_status(g.get("status"), g.get("status_detail"))
+        ]
+
+        if not finals:
+            espn = self.fetch_espn_finals(league, target_date)
+            if espn:
+                finals = espn
+
+        logger.info(
+            "API Ninjas returned %d finished %s game(s)%s",
+            len(finals),
+            league,
+            f" for {target_date.isoformat()}" if target_date is not None else "",
+        )
+        return finals
+
+    def fetch_espn_finals(
+        self,
+        league: str = "nba",
+        target_date: Optional[date] = None,
+    ) -> list[dict[str, Any]]:
+        """Finished games from ESPN, in the same shape as the API Ninjas games.
+
+        ESPN's scoreboard is keyed on the *local* date of the games it
+        lists, so the date is only a hint: the results are filtered by the
+        final status, and the caller matches them by team pair.
+        """
+        url = ESPN_SCOREBOARD_URL
+        if target_date is not None:
+            url = f"{url}?dates={target_date.strftime('%Y%m%d')}"
+
+        try:
+            resp = self.session.get(url, timeout=self.timeout)
+            resp.raise_for_status()
+            payload = resp.json()
+        except (requests.RequestException, ValueError) as exc:
+            logger.warning("ESPN scoreboard fetch failed: %s", exc)
+            return []
+
+        out: list[dict[str, Any]] = []
+        for event in payload.get("events") or []:
+            if not isinstance(event, dict):
+                continue
+            competition = (event.get("competitions") or [{}])[0]
+            status = competition.get("status") or {}
+            status_type = status.get("type") or {}
+            if not status_type.get("completed"):
+                continue
+
+            competitors = competition.get("competitors") or event.get("competitors") or []
+            home = next((c for c in competitors if c.get("homeAway") == "home"), None)
+            away = next((c for c in competitors if c.get("homeAway") == "away"), None)
+            start = _iso_to_utc(competition.get("date") or event.get("date"))
+
+            out.append(
+                {
+                    "game_id": str(event.get("id") or competition.get("id") or ""),
+                    "league": league,
+                    "status": "final",
+                    "status_detail": status_type.get("detail"),
+                    "period": (status.get("period") or {}).get("number")
+                    if isinstance(status.get("period"), dict)
+                    else status.get("period"),
+                    "clock": status.get("displayClock"),
+                    "home_team": {
+                        "name": ((home or {}).get("team") or {}).get("displayName", ""),
+                        "abbreviation": str(
+                            ((home or {}).get("team") or {}).get("abbreviation", "")
+                        ).strip().lower(),
+                        "team_id": "",
+                    },
+                    "away_team": {
+                        "name": ((away or {}).get("team") or {}).get("displayName", ""),
+                        "abbreviation": str(
+                            ((away or {}).get("team") or {}).get("abbreviation", "")
+                        ).strip().lower(),
+                        "team_id": "",
+                    },
+                    "home_score": (home or {}).get("score"),
+                    "away_score": (away or {}).get("score"),
+                    "start_time": start.isoformat() if start else None,
+                    "start_ts": int(start.timestamp()) if start else None,
+                    "source": "espn",
+                }
+            )
         return out
 
     # --- helpers -----------------------------------------------------------

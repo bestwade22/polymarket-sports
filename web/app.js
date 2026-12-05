@@ -340,6 +340,19 @@
     el("s-traded").textContent = summary.traded_count != null ? summary.traded_count : "-";
     el("s-trades").textContent = summary.trade_count != null ? summary.trade_count : "-";
 
+    var wl = el("s-wl");
+    if (wl) {
+      var wins = summary.wins != null ? summary.wins : 0;
+      var losses = summary.losses != null ? summary.losses : 0;
+      wl.textContent = wins + " / " + losses;
+    }
+
+    var settled = el("s-settled");
+    if (settled) {
+      settled.textContent = fmtPnl(summary.settled_pnl);
+      settled.className = "stat-value " + signClass(summary.settled_pnl);
+    }
+
     var realised = el("s-realised");
     realised.textContent = fmtPnl(summary.realised_pnl);
     realised.className = "stat-value " + signClass(summary.realised_pnl);
@@ -461,7 +474,7 @@
     var tbody = document.querySelector("#games-table tbody");
     tbody.innerHTML = "";
     if (!games || !games.length) {
-      tbody.innerHTML = '<tr><td colspan="11" class="empty">No games for this date</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="13" class="empty">No games for this date</td></tr>';
       return;
     }
     games.forEach(function (g) {
@@ -471,14 +484,16 @@
         return escapeHtml(team) + " " + fmtPrice(p.mid);
       }).join(" &middot; ");
 
-      // The lowest bid the listener saw, and how far it fell from the
-      // pre-game mid - the second is what makes the number meaningful.
-      var lowest = g.lowest_bid;
-      var drop = "";
-      if (lowest !== null && lowest !== undefined && g.pre_game_mid) {
-        var pct = (1 - Number(lowest) / Number(g.pre_game_mid)) * 100;
-        drop = ' <span class="muted">(' + (pct >= 0 ? "-" : "+") + Math.abs(pct).toFixed(1) + "%)</span>";
-      }
+      // Two lowest-price columns, because they answer different questions:
+      //
+      //   "Lowest (1H)"   - the lowest bid seen while the halftime cutoff
+      //                    still permitted a trade. This is the dip that
+      //                    was actually tradeable.
+      //   "Lowest (game)" - the lowest bid at any point in the game. A
+      //                    price that only bottoms out in the second half
+      //                    shows up here and not in the column above.
+      var lowest1h = g.lowest_bid_first_half;
+      var lowestGame = g.lowest_bid;
 
       var tr = document.createElement("tr");
       tr.innerHTML =
@@ -488,7 +503,10 @@
         "<td>" + (pre || "-") + "</td>" +
         "<td>" + fmtHktFromEpoch(g.pre_game_snapshot_ts) + "</td>" +
         "<td>" + escapeHtml(g.monitored_team || "-") + "</td>" +
-        '<td class="num">' + fmtPrice(lowest) + drop + "</td>" +
+        '<td class="num">' + fmtPrice(lowest1h) + fmtDrop(lowest1h, g.pre_game_mid) + "</td>" +
+        "<td>" + escapeHtml(fmtGameClock(g.lowest_bid_first_half_game_clock, g.lowest_bid_first_half_period, g.lowest_bid_first_half_clock)) +
+          ' <span class="muted">' + escapeHtml(fmtHktFromEpoch(g.lowest_bid_first_half_ts)) + "</span></td>" +
+        '<td class="num">' + fmtPrice(lowestGame) + fmtDrop(lowestGame, g.pre_game_mid) + "</td>" +
         "<td>" + escapeHtml(fmtGameClock(g.lowest_bid_game_clock, g.lowest_bid_period, g.lowest_bid_clock)) +
           ' <span class="muted">' + escapeHtml(fmtHktFromEpoch(g.lowest_bid_ts)) + "</span></td>" +
         '<td class="num">' + fmtPrice(g.trigger_threshold) + "</td>" +
@@ -498,11 +516,21 @@
     });
   }
 
+  // The drop from the pre-game mid, as a percentage. It is what makes the
+  // absolute price meaningful: the trigger fires at a 50% drop, so
+  // "0.270 (-65.6%)" says far more than "0.270" on its own.
+  function fmtDrop(lowest, preGameMid) {
+    if (lowest === null || lowest === undefined) return "";
+    if (!preGameMid) return "";
+    var pct = (1 - Number(lowest) / Number(preGameMid)) * 100;
+    return ' <span class="muted">(' + (pct >= 0 ? "-" : "+") + Math.abs(pct).toFixed(1) + "%)</span>";
+  }
+
   function renderTrades(trades) {
     var tbody = document.querySelector("#trades-table tbody");
     tbody.innerHTML = "";
     if (!trades || !trades.length) {
-      tbody.innerHTML = '<tr><td colspan="10" class="empty">No trades yet</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="11" class="empty">No trades yet</td></tr>';
       return;
     }
     trades.forEach(function (t) {
@@ -517,9 +545,41 @@
         '<td class="num">' + escapeHtml(t.filled_size || t.size || "-") + "</td>" +
         '<td class="num">' + fmtPrice(t.implied_edge) + "</td>" +
         '<td class="num ' + signClass(t.pnl) + '">' + fmtPnl(t.pnl) + "</td>" +
+        "<td>" + fmtResult(t) + "</td>" +
         "<td>" + pill(t.status) + "</td>";
       tbody.appendChild(tr);
     });
+  }
+
+  // The outcome of a trade once its game is over: whether it won or lost
+  // and what it made.
+  //
+  // "P&L" above is the *implied* profit of the recovery sell - what the
+  // trade would have made if that order had filled at its resting price.
+  // The result column is the real thing: the game result decides the
+  // payout, so it is the number that says whether the trade worked.
+  //
+  // A trade whose game has not finished yet shows "pending" rather than a
+  // number, because there is nothing to settle.
+  function fmtResult(t) {
+    if (!t || !t.settled) {
+      return '<span class="muted">pending</span>';
+    }
+
+    var outcome = String(t.outcome || "").toLowerCase();
+    var pnl = t.settled_pnl;
+    var label = outcome === "win" ? "WIN" : (outcome === "loss" ? "LOSS" : outcome);
+
+    var html = '<span class="pill ' + (outcome === "win" ? "traded" : "skipped") + '">' +
+      escapeHtml(label) + "</span>";
+
+    if (pnl !== null && pnl !== undefined) {
+      html += ' <span class="' + signClass(pnl) + '">' + fmtPnl(pnl) + "</span>";
+    }
+    if (t.final_score) {
+      html += ' <span class="muted">' + escapeHtml(t.final_score) + "</span>";
+    }
+    return html;
   }
 
   function renderLogs(logs) {

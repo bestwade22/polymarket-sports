@@ -223,3 +223,116 @@ def test_build_dashboard_carries_the_game_times_through():
     assert payload["trades"][0]["trigger_game_clock"] == "Q2 6:10"
 
 
+def test_game_view_exposes_the_first_half_low():
+    view = game_view(
+        _game_item(
+            lowest_bid=0.30,
+            lowest_bid_period=4,
+            lowest_bid_clock="5:34",
+            lowest_bid_game_clock="Q4 5:34",
+            lowest_bid_first_half=0.44,
+            lowest_bid_first_half_ts=1794870000,
+            lowest_bid_first_half_period=2,
+            lowest_bid_first_half_clock="4:15",
+            lowest_bid_first_half_game_clock="Q2 4:15",
+        )
+    )
+    assert view["lowest_bid"] == 0.30
+    assert view["lowest_bid_game_clock"] == "Q4 5:34"
+    assert view["lowest_bid_first_half"] == 0.44
+    assert view["lowest_bid_first_half_ts"] == 1794870000
+    assert view["lowest_bid_first_half_period"] == 2
+    assert view["lowest_bid_first_half_clock"] == "4:15"
+    assert view["lowest_bid_first_half_game_clock"] == "Q2 4:15"
+
+
+def test_game_view_without_a_first_half_low_has_none():
+    view = game_view(_game_item())
+    assert view["lowest_bid_first_half"] is None
+    assert view["lowest_bid_first_half_game_clock"] is None
+
+
+def _result(away_score: int, home_score: int) -> dict[str, Any]:
+    return {
+        "away_team": {"abbreviation": "phi"},
+        "home_team": {"abbreviation": "bkn"},
+        "away_score": away_score,
+        "home_score": home_score,
+        "status": "final",
+    }
+
+
+def test_a_trade_is_settled_against_the_final_result():
+    items = [_game_item(), _trade_item()]
+    payload = build_dashboard(
+        "2026-11-16", store=FakeStore(items), results=[_result(110, 90)]
+    )
+
+    trade = payload["trades"][0]
+    assert trade["settled"] is True
+    assert trade["outcome"] == "win"
+    assert trade["won"] is True
+    # Bought at 0.34, paid 1.00, 5 shares.
+    assert trade["settled_pnl"] == 3.30
+    assert trade["final_score"] == "110-90"
+
+
+def test_a_losing_trade_is_settled_as_a_loss():
+    items = [_game_item(), _trade_item()]
+    payload = build_dashboard(
+        "2026-11-16", store=FakeStore(items), results=[_result(90, 110)]
+    )
+
+    trade = payload["trades"][0]
+    assert trade["outcome"] == "loss"
+    assert trade["won"] is False
+    assert trade["settled_pnl"] == -1.70
+
+
+def test_an_unfinished_game_leaves_the_trade_pending():
+    items = [_game_item(), _trade_item()]
+    payload = build_dashboard("2026-11-16", store=FakeStore(items), results=[])
+
+    trade = payload["trades"][0]
+    assert trade["settled"] is False
+    assert trade["outcome"] == "pending"
+    assert trade["settled_pnl"] is None
+
+
+def test_the_summary_counts_the_wins_and_losses():
+    items = [_game_item(), _trade_item()]
+    payload = build_dashboard(
+        "2026-11-16", store=FakeStore(items), results=[_result(110, 90)]
+    )
+
+    assert payload["summary"]["wins"] == 1
+    assert payload["summary"]["losses"] == 0
+    assert payload["summary"]["settled_pnl"] == 3.30
+
+
+def test_a_settled_trade_is_not_counted_twice():
+    # The implied recovery-sell profit and the settled profit are two
+    # views of the same trade, so only one of them counts.
+    items = [_game_item(), _trade_item()]
+    payload = build_dashboard(
+        "2026-11-16", store=FakeStore(items), results=[_result(110, 90)]
+    )
+
+    # The trade's implied edge was +0.34 * 5 = 1.70. Once the game is
+    # over that is not a separate profit.
+    assert payload["summary"]["realised_pnl"] == 0
+    assert payload["summary"]["total_pnl"] == 3.30
+
+
+def test_the_per_game_trades_carry_the_settlement():
+    items = [_game_item(), _trade_item()]
+    payload = build_dashboard(
+        "2026-11-16", store=FakeStore(items), results=[_result(110, 90)]
+    )
+
+    game = payload["games"][0]
+    assert game["trades"][0]["outcome"] == "win"
+    assert game["settled_pnl"] == 3.30
+
+
+

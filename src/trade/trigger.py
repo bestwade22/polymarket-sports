@@ -37,6 +37,36 @@ OPPONENT_NOT_RISEN = "opponent_not_risen"
 TRIGGERED = "triggered"
 
 
+def is_after_cutoff(period: Optional[int], stop_after_period: int = 2) -> bool:
+    """Whether the halftime cutoff has been reached.
+
+    Period 1 = first quarter, 2 = second quarter, 3 = third quarter. The
+    cutoff is ``stop_after_period``, so period 3 is already the second
+    half and the trade is stopped there.
+
+    An **unknown** period is not past the cutoff. The score feeds are
+    frequently silent, and treating "no signal" as "too late" would stop a
+    trade that is still legal - the opposite of what the cutoff is for.
+
+    A cutoff of zero or less disables the rule entirely.
+    """
+    if period is None:
+        return False
+    if stop_after_period <= 0:
+        return False
+    return int(period) >= stop_after_period + 1
+
+
+def is_before_cutoff(period: Optional[int], stop_after_period: int = 2) -> bool:
+    """Whether a trade was still allowed at this period.
+
+    The inverse of :func:`is_after_cutoff`, and the definition the
+    dashboard's "lowest seen before the cutoff" uses: the lowest price
+    seen while the halftime cutoff still permitted a trade.
+    """
+    return not is_after_cutoff(period, stop_after_period)
+
+
 @dataclass
 class TriggerDecision:
     """The outcome of evaluating the trigger rule for one price tick."""
@@ -145,7 +175,7 @@ def evaluate_trigger(
         # silent. Gating it behind ``elapsed_minutes is None`` meant a
         # game with a known period but no elapsed feed never hit the
         # halftime cutoff at all.
-        if period >= stop_after_period + 1:
+        if is_after_cutoff(period, stop_after_period):
             return TriggerDecision(
                 False,
                 AFTER_CUTOFF,
