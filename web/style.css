@@ -234,16 +234,17 @@ td a { color: var(--accent); text-decoration: none; }
 td a:hover { text-decoration: underline; }
 
 /* --- filter dropdowns -------------------------------------------------- */
+.filters-panel h2 { display: flex; align-items: center; justify-content: space-between; }
 .filters {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 14px;
 }
 .filter-field {
   display: flex;
-  align-items: center;
-  gap: 5px;
+  flex-direction: column;
+  gap: 4px;
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: .5px;
@@ -254,13 +255,19 @@ td a:hover { text-decoration: underline; }
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 5px;
-  padding: 5px 8px;
-  font-size: 12px;
+  padding: 6px 8px;
+  font-size: 13px;
+  min-width: 120px;
   text-transform: none;
   letter-spacing: 0;
-  max-width: 160px;
 }
 .filter-field select:focus { outline: 1px solid var(--accent); }
+.filter-count {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
 
 .pill {
   display: inline-block;

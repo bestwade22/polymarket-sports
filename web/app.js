@@ -741,6 +741,12 @@
   // kept when it still exists, so a filter never silently resets - but a
   // value that is no longer present (a day scrolled away) falls back to
   // "all" rather than hiding every row.
+  //
+  // A select is never rebuilt while it has focus: rewriting its options
+  // closes the open dropdown, which loses the reader's click half-way
+  // through picking a value. The auto-refresh therefore leaves the
+  // dropdown being used alone, and it is rebuilt on the next render after
+  // it loses focus.
   function renderFilterOptions() {
     var games = flatten(state.days);
 
@@ -756,6 +762,15 @@
     fillSelect("filter-threshold", thresholds.map(function (b) { return { value: b, label: b }; }), state.filters.threshold);
     fillSelect("filter-lowest", lowests.map(function (b) { return { value: b, label: b }; }), state.filters.lowest);
     fillSelect("filter-result", results.map(function (r) { return { value: r, label: r }; }), state.filters.result);
+
+    var shown = 0;
+    state.days.forEach(function (day) {
+      (day.games || []).forEach(function (g) {
+        if (matchesFilters(g, day.date)) shown += 1;
+      });
+    });
+    var count = el("filter-count");
+    if (count) count.textContent = shown + " of " + games.length + " games";
   }
 
   function unique(values) {
@@ -779,6 +794,8 @@
   function fillSelect(id, options, selected) {
     var select = el(id);
     if (!select) return;
+    // Never rewrite the options of the dropdown the reader is using.
+    if (document.activeElement === select) return;
     var html = '<option value="' + ALL + '">All</option>';
     var stillExists = selected === ALL;
     options.forEach(function (o) {
@@ -834,6 +851,18 @@
     return state.days.length ? state.days[state.days.length - 1].date : null;
   }
 
+  // Insert a batch of days into the table, newest first, replacing days
+  // that are already there. Days loaded by scrolling that the batch does
+  // not cover are left untouched.
+  function mergeDays(batch) {
+    var byDate = {};
+    state.days.forEach(function (d) { if (d.date) byDate[d.date] = d; });
+    batch.forEach(function (d) { if (d.date) byDate[d.date] = d; });
+    state.days = Object.keys(byDate)
+      .sort(function (a, b) { return a < b ? 1 : (a > b ? -1 : 0); })
+      .map(function (key) { return byDate[key]; });
+  }
+
   function loadOlder() {
     if (state.loading || state.exhausted) return;
     var oldest = oldestLoadedDate();
@@ -871,10 +900,10 @@
         batch.forEach(function (d) {
           if (d.date && !known[d.date]) {
             known[d.date] = true;
-            state.days.push(d);
             added += 1;
           }
         });
+        mergeDays(batch);
         if (state.days.length >= MAX_LOADED_DAYS) state.exhausted = true;
         // An empty batch is not necessarily the end: a day with no NBA games
         // is normal, so the scroll keeps walking back a few more batches
@@ -928,7 +957,8 @@
     el("footer-note").textContent = message;
   }
 
-  function refresh() {
+  function refresh(opts) {
+    opts = opts || {};
     // The date input holds the HKT date the reader picked. The API and
     // DynamoDB are keyed on the ET slate played out during that HKT day,
     // so the ET date is derived here.
@@ -1009,15 +1039,24 @@
       .then(function (data) {
         diag("info", "rendering dashboard", { url: url, status: 200, at: new Date().toLocaleTimeString() });
         state.lastPayload = data;
-        // A fresh load replaces everything: the selected day first, then
-        // the older days the API returned in the same request.
-        state.days = [dayFromPayload(data)].concat(
+        // A fresh load of the selected day first, then the older days the
+        // API returned in the same request.
+        var batch = [dayFromPayload(data)].concat(
           (data.extra_days || []).map(function (extra) {
             return { date: extra.date, games: extra.games || [], trades: extra.trades || [] };
           })
         );
-        state.exhausted = state.days.length >= MAX_LOADED_DAYS;
-        state.emptyBatches = 0;
+        if (opts.reset) {
+          state.days = batch;
+          state.exhausted = false;
+          state.emptyBatches = 0;
+        } else {
+          // A periodic refresh only updates the days it fetched. Older
+          // days loaded by scrolling are kept, otherwise the table would
+          // collapse back to one batch every 20 seconds.
+          mergeDays(batch);
+        }
+        state.exhausted = state.exhausted || state.days.length >= MAX_LOADED_DAYS;
 
         renderSummary(data.summary);
         renderListener(data.listener);
@@ -1135,8 +1174,8 @@
     // derived when the API is called.
     el("date-input").value = hktToday();
 
-    el("refresh-btn").addEventListener("click", refresh);
-    el("live-toggle").addEventListener("change", refresh);
+    el("refresh-btn").addEventListener("click", function () { refresh(); });
+    el("live-toggle").addEventListener("change", function () { refresh(); });
 
     // The filter dropdowns only re-render what is already loaded - they
     // never refetch.
@@ -1159,7 +1198,7 @@
     setupScrollLoading();
     el("date-input").addEventListener("change", function () {
       closeCalendar();
-      refresh();
+      refresh({ reset: true });
     });
 
     // Prev / next step by HKT day, because that is the calendar the reader
@@ -1167,15 +1206,15 @@
     // HKT is the next morning.
     el("date-prev").addEventListener("click", function () {
       el("date-input").value = shiftDays(el("date-input").value, -1);
-      refresh();
+      refresh({ reset: true });
     });
     el("date-next").addEventListener("click", function () {
       el("date-input").value = shiftDays(el("date-input").value, 1);
-      refresh();
+      refresh({ reset: true });
     });
     el("date-today").addEventListener("click", function () {
       el("date-input").value = hktToday();
-      refresh();
+      refresh({ reset: true });
     });
 
     // Clicking the date field opens the calendar; the native picker stays
@@ -1198,8 +1237,10 @@
       this.textContent = hidden ? "Show" : "Hide";
     });
 
-    refresh();
-    setInterval(refresh, REFRESH_MS);
+    refresh({ reset: true });
+    // The periodic refresh updates prices in place; it must not discard the
+    // older days the reader scrolled in.
+    setInterval(function () { refresh(); }, REFRESH_MS);
   }
 
   if (document.readyState === "loading") {

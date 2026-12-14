@@ -29,14 +29,6 @@
         </div>
       </div>
       <label class="checkbox"><input type="checkbox" id="live-toggle"> Live prices</label>
-      <div class="filters" aria-label="Filters">
-        <label class="filter-field"><span>Date</span><select id="filter-date"></select></label>
-        <label class="filter-field"><span>Status</span><select id="filter-status"></select></label>
-        <label class="filter-field"><span>Threshold</span><select id="filter-threshold"></select></label>
-        <label class="filter-field"><span>Lowest</span><select id="filter-lowest"></select></label>
-        <label class="filter-field"><span>Result</span><select id="filter-result"></select></label>
-        <button type="button" id="filter-clear" class="cal-btn wide">Clear</button>
-      </div>
       <button id="refresh-btn">Refresh</button>
     </div>
   </header>
@@ -55,6 +47,21 @@
   </section>
 
   <main>
+    <section class="panel filters-panel" id="filters-panel">
+      <h2>
+        Filters
+        <button type="button" id="filter-clear" class="cal-btn wide">Clear</button>
+      </h2>
+      <div class="filters" aria-label="Filters">
+        <label class="filter-field"><span>Date</span><select id="filter-date"></select></label>
+        <label class="filter-field"><span>Status</span><select id="filter-status"></select></label>
+        <label class="filter-field"><span>Threshold</span><select id="filter-threshold"></select></label>
+        <label class="filter-field"><span>Lowest</span><select id="filter-lowest"></select></label>
+        <label class="filter-field"><span>Result</span><select id="filter-result"></select></label>
+        <span class="filter-count" id="filter-count"></span>
+      </div>
+    </section>
+
     <section class="panel listener-panel" id="listener-panel">
       <h2>Listener</h2>
       <div class="listener-grid">

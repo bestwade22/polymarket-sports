@@ -133,7 +133,11 @@ sell price when that order actually filled).
 
 The games table shows the selected day plus the days before it, and scrolling
 to the bottom loads older slates, so a whole season can be read on one page.
-The table is filtered with one dropdown per field:
+The periodic refresh updates prices in place; it never discards the older
+days loaded by scrolling.
+
+The table is filtered with one dropdown per field, in its own **Filters**
+section:
 
 | Filter | Options |
 |--------|---------|
