@@ -132,10 +132,19 @@ loss (a winning token pays 1.00 a share, a losing one 0.00 - or the recovery
 sell price when that order actually filled).
 
 The games table shows the selected day plus the days before it, and scrolling
-to the bottom loads older slates. The filter buttons bucket the loaded games by
-the data each one has: **Pre-game** (no snapshot yet), **Lowest** (a lowest bid
-is recorded but it never reached the threshold) and **Threshold** (the lowest
-bid reached the trigger threshold).
+to the bottom loads older slates, so a whole season can be read on one page.
+The table is filtered with one dropdown per field:
+
+| Filter | Options |
+|--------|---------|
+| Date | Every loaded ET date |
+| Status | `armed`, `triggered`, `traded`, ... (from the loaded games) |
+| Threshold | Price ranges, 0.1 wide (`0.3-0.4`, `0.4-0.5`, ...) |
+| Lowest | Price ranges of the lowest bid seen |
+| Result | Monitored win / monitored loss |
+
+The options are rebuilt from the loaded data, so each dropdown only offers
+values that exist. **Clear** resets every filter.
 
 All times are rendered in **Hong Kong time**, because the bot runs out of
 `ap-east-1` and is read from Hong Kong. The date picker selects an **ET**

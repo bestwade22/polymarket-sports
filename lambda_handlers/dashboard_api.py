@@ -33,9 +33,9 @@ from lambda_handlers.common import apply_secrets, configure_logging
 logger = logging.getLogger(__name__)
 
 # A hard cap on how many days one request may return. The dashboard asks
-# for a small batch at a time while scrolling; the cap stops a stray
-# parameter from turning one request into a very long DynamoDB walk.
-MAX_DAYS = 14
+# for a small batch at a time while scrolling; the cap only stops a stray
+# parameter from turning one request into an unbounded DynamoDB walk.
+MAX_DAYS = 366
 
 
 def _parse_date(raw: Any) -> str:

@@ -33,7 +33,7 @@ def test_days_default_to_one_when_missing():
 def test_days_are_clamped_to_the_cap():
     assert dashboard_api._parse_days("0") == 1
     assert dashboard_api._parse_days("-5") == 1
-    assert dashboard_api._parse_days("999") == dashboard_api.MAX_DAYS
+    assert dashboard_api._parse_days(str(dashboard_api.MAX_DAYS + 1)) == dashboard_api.MAX_DAYS
 
 
 def test_a_malformed_days_value_falls_back_to_one():

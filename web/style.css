@@ -233,39 +233,34 @@ td.muted { color: var(--muted); }
 td a { color: var(--accent); text-decoration: none; }
 td a:hover { text-decoration: underline; }
 
-/* --- filter buttons ---------------------------------------------------- */
-.filter {
+/* --- filter dropdowns -------------------------------------------------- */
+.filters {
   display: flex;
   align-items: center;
-  gap: 4px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 2px;
+  flex-wrap: wrap;
+  gap: 8px;
 }
-.filter-label {
-  padding: 0 8px;
+.filter-field {
+  display: flex;
+  align-items: center;
+  gap: 5px;
   font-size: 11px;
   text-transform: uppercase;
-  letter-spacing: .6px;
+  letter-spacing: .5px;
   color: var(--muted);
 }
-.filter-btn {
-  background: transparent;
-  border: none;
-  color: var(--muted);
-  padding: 5px 10px;
-  border-radius: 4px;
-  cursor: pointer;
+.filter-field select {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 5px 8px;
   font-size: 12px;
+  text-transform: none;
+  letter-spacing: 0;
+  max-width: 160px;
 }
-.filter-btn:hover { color: var(--text); }
-.filter-btn.active { background: #21262d; color: var(--accent); }
-.filter-btn .count {
-  margin-left: 5px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-.filter-btn.active .count { color: var(--accent); }
+.filter-field select:focus { outline: 1px solid var(--accent); }
 
 .pill {
   display: inline-block;

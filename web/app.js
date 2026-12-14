@@ -32,14 +32,23 @@
    * need is kept here, so a filter change can re-render without a fetch.
    */
 
-  var DAYS_PER_BATCH = 3;      // ET days requested per scroll batch
-  var MAX_LOADED_DAYS = 14;    // matches MAX_DAYS in dashboard_api
+  var DAYS_PER_BATCH = 7;      // ET days requested per scroll batch
+  var INITIAL_DAYS = 7;        // ET days requested on a fresh load
+  var MAX_LOADED_DAYS = 365;   // how far back the table will walk
 
   var state = {
     days: [],        // newest first: [{ date, games: [], trades: [] }]
-    filter: "all",   // all | pre_game | lowest | threshold
+    filters: {       // one dropdown per field; "all" means no constraint
+      date: "all",
+      status: "all",
+      threshold: "all",
+      lowest: "all",
+      result: "all"
+    },
     loading: false,
     exhausted: false,
+    emptyBatches: 0,
+    loadedRange: null,  // { top, bottom } of the days loaded so far
     lastPayload: null
   };
 
@@ -556,29 +565,67 @@
 
   /* --- game filters -----------------------------------------------------
    *
-   * The filter buckets a game by the data it actually has, not by its
-   * status string (which only says what the bot did, not what the market
-   * did):
+   * One dropdown per field, each with a fixed set of options, so a filter is
+   * a single choice rather than a free-text query:
    *
-   *   pre_game  - no pre-game snapshot yet, so nothing is priced
-   *   lowest    - a lowest bid is recorded, but it never reached the
-   *               trigger threshold
-   *   threshold - the lowest bid reached (or crossed) the threshold
+   *   Date       - the slate (ET date) the game belongs to
+   *   Status     - the game's status string (armed, triggered, traded, ...)
+   *   Threshold  - the trigger threshold, bucketed into price ranges
+   *   Lowest     - the lowest bid seen, bucketed into price ranges
+   *   Result     - the game result, once the game is over
+   *
+   * "all" is the no-constraint value. The options are rebuilt from the
+   * loaded data on every render, so a dropdown only ever offers values that
+   * exist.
    */
+  var ALL = "all";
+
   function hasNumber(v) { return v !== null && v !== undefined && v !== "" && !isNaN(Number(v)); }
 
-  function gameBucket(g) {
-    if (!hasNumber(g.pre_game_mid) && !hasNumber(g.trigger_threshold)) return "pre_game";
-    if (!hasNumber(g.lowest_bid)) return "lowest";
-    if (hasNumber(g.trigger_threshold) && Number(g.lowest_bid) <= Number(g.trigger_threshold)) {
-      return "threshold";
-    }
-    return "lowest";
+  // Price buckets, 0.1 wide, as [low, high) with the top bucket closed.
+  // A value is named by its bucket's lower bound: "0.4-0.5".
+  function priceBucket(value) {
+    if (!hasNumber(value)) return null;
+    var v = Number(value);
+    if (v < 0 || v > 1) return null;
+    var low = Math.floor(v * 10) / 10;
+    if (low >= 1) low = 0.9;
+    return bucketKey(low);
   }
 
-  function matchesFilter(g) {
-    if (state.filter === "all") return true;
-    return gameBucket(g) === state.filter;
+  function bucketKey(low) {
+    return Number(low).toFixed(1) + "-" + Number(low + 0.1).toFixed(1);
+  }
+
+  function bucketRange(key) {
+    var m = /^([\d.]+)-([\d.]+)$/.exec(String(key));
+    if (!m) return null;
+    return { low: Number(m[1]), high: Number(m[2]) };
+  }
+
+  // The bucket a value falls in, for matching against a selected range.
+  function inBucket(value, key) {
+    var range = bucketRange(key);
+    if (!range || !hasNumber(value)) return false;
+    var v = Number(value);
+    return v >= range.low && (v < range.high || (range.high >= 1 && v <= 1));
+  }
+
+  function resultKey(g) {
+    if (!g.result) return null;
+    if (g.result.monitored_won === true) return "monitored win";
+    if (g.result.monitored_won === false) return "monitored loss";
+    return "final";
+  }
+
+  function matchesFilters(g, day) {
+    var f = state.filters;
+    if (f.date !== ALL && day !== f.date) return false;
+    if (f.status !== ALL && String(g.status || "") !== f.status) return false;
+    if (f.threshold !== ALL && !inBucket(g.trigger_threshold, f.threshold)) return false;
+    if (f.lowest !== ALL && !inBucket(g.lowest_bid, f.lowest)) return false;
+    if (f.result !== ALL && resultKey(g) !== f.result) return false;
+    return true;
   }
 
   // The drop from the pre-game mid, as a percentage. It is what makes the
@@ -671,10 +718,10 @@
 
     var shown = 0;
     state.days.forEach(function (day) {
-      var games = (day.games || []).filter(matchesFilter);
+      var games = (day.games || []).filter(function (g) { return matchesFilters(g, day.date); });
       if (!games.length) return;
       shown += games.length;
-      renderGames(games, shown !== games.length);
+      renderGames(games, true);
       // The day label is inserted before the games of that day.
       var label = document.createElement("tr");
       label.className = "date-group-row";
@@ -686,22 +733,62 @@
       tbody.innerHTML = '<tr><td colspan="14" class="empty">No games for this filter</td></tr>';
     }
 
-    // Counts on the filter buttons, so an empty bucket is visible before
-    // it is clicked.
-    var counts = { all: 0, pre_game: 0, lowest: 0, threshold: 0 };
-    flatten(state.days).forEach(function (g) { counts[gameBucket(g)] += 1; counts.all += 1; });
-    document.querySelectorAll(".filter-btn").forEach(function (btn) {
-      var key = btn.getAttribute("data-filter");
-      var span = btn.querySelector(".count");
-      if (!span) {
-        span = document.createElement("span");
-        span.className = "count";
-        btn.appendChild(span);
-      }
-      span.textContent = counts[key] !== undefined ? counts[key] : "";
-    });
-
+    renderFilterOptions();
     renderTrades(flattenTrades(), true);
+  }
+
+  // Rebuild each dropdown from the loaded data. The current selection is
+  // kept when it still exists, so a filter never silently resets - but a
+  // value that is no longer present (a day scrolled away) falls back to
+  // "all" rather than hiding every row.
+  function renderFilterOptions() {
+    var games = flatten(state.days);
+
+    var dates = [];
+    state.days.forEach(function (d) { if (d.date) dates.push(d.date); });
+    var statuses = unique(games.map(function (g) { return String(g.status || ""); }));
+    var thresholds = unique(games.map(function (g) { return priceBucket(g.trigger_threshold); }));
+    var lowests = unique(games.map(function (g) { return priceBucket(g.lowest_bid); }));
+    var results = unique(games.map(resultKey));
+
+    fillSelect("filter-date", dates.map(function (d) { return { value: d, label: d }; }), state.filters.date);
+    fillSelect("filter-status", statuses.map(function (s) { return { value: s, label: s || "-" }; }), state.filters.status);
+    fillSelect("filter-threshold", thresholds.map(function (b) { return { value: b, label: b }; }), state.filters.threshold);
+    fillSelect("filter-lowest", lowests.map(function (b) { return { value: b, label: b }; }), state.filters.lowest);
+    fillSelect("filter-result", results.map(function (r) { return { value: r, label: r }; }), state.filters.result);
+  }
+
+  function unique(values) {
+    var seen = {};
+    var out = [];
+    values.forEach(function (v) {
+      if (v === null || v === undefined || v === "") return;
+      if (seen[v]) return;
+      seen[v] = true;
+      out.push(v);
+    });
+    // Price ranges sort numerically; everything else sorts as text.
+    out.sort(function (a, b) {
+      var ra = bucketRange(a), rb = bucketRange(b);
+      if (ra && rb) return ra.low - rb.low;
+      return String(a).localeCompare(String(b));
+    });
+    return out;
+  }
+
+  function fillSelect(id, options, selected) {
+    var select = el(id);
+    if (!select) return;
+    var html = '<option value="' + ALL + '">All</option>';
+    var stillExists = selected === ALL;
+    options.forEach(function (o) {
+      if (o.value === selected) stillExists = true;
+      html += '<option value="' + escapeHtml(o.value) + '"' +
+        (o.value === selected ? " selected" : "") + ">" +
+        escapeHtml(o.label) + "</option>";
+    });
+    select.innerHTML = html;
+    if (!stillExists) select.value = ALL;
   }
 
   function flattenTrades() {
@@ -710,14 +797,6 @@
       (day.trades || []).forEach(function (t) { out.push(t); });
     });
     return out;
-  }
-
-  function setFilter(filter) {
-    state.filter = filter;
-    document.querySelectorAll(".filter-btn").forEach(function (btn) {
-      btn.classList.toggle("active", btn.getAttribute("data-filter") === filter);
-    });
-    renderAll();
   }
 
   function renderLogs(logs) {
@@ -797,10 +876,14 @@
           }
         });
         if (state.days.length >= MAX_LOADED_DAYS) state.exhausted = true;
-        // Nothing new came back (or the batch had no games): there is
-        // nothing older to show, and asking again would loop forever.
-        if (!added || !batch.some(function (d) { return (d.games || []).length; })) {
-          state.exhausted = true;
+        // An empty batch is not necessarily the end: a day with no NBA games
+        // is normal, so the scroll keeps walking back a few more batches
+        // before it gives up.
+        if (added && batch.some(function (d) { return (d.games || []).length; })) {
+          state.emptyBatches = 0;
+        } else {
+          state.emptyBatches = (state.emptyBatches || 0) + 1;
+          if (state.emptyBatches >= 10) state.exhausted = true;
         }
         renderAll();
       })
@@ -854,7 +937,7 @@
     // One request per batch: the selected day plus the days before it, so
     // the first paint already fills the table and the scroll only has to
     // ask for more.
-    var url = apiBase() + "?date=" + encodeURIComponent(date) + "&days=" + DAYS_PER_BATCH;
+    var url = apiBase() + "?date=" + encodeURIComponent(date) + "&days=" + INITIAL_DAYS;
     if (el("live-toggle").checked) url += "&live=1";
 
     var startedAt = new Date().toLocaleTimeString();
@@ -934,6 +1017,7 @@
           })
         );
         state.exhausted = state.days.length >= MAX_LOADED_DAYS;
+        state.emptyBatches = 0;
 
         renderSummary(data.summary);
         renderListener(data.listener);
@@ -1054,12 +1138,23 @@
     el("refresh-btn").addEventListener("click", refresh);
     el("live-toggle").addEventListener("change", refresh);
 
-    // The filter buttons only re-render what is already loaded - they never
-    // refetch, so switching between them is instant.
-    document.querySelectorAll(".filter-btn").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        setFilter(btn.getAttribute("data-filter") || "all");
+    // The filter dropdowns only re-render what is already loaded - they
+    // never refetch.
+    [
+      ["filter-date", "date"],
+      ["filter-status", "status"],
+      ["filter-threshold", "threshold"],
+      ["filter-lowest", "lowest"],
+      ["filter-result", "result"]
+    ].forEach(function (pair) {
+      el(pair[0]).addEventListener("change", function (ev) {
+        state.filters[pair[1]] = ev.target.value || ALL;
+        renderAll();
       });
+    });
+    el("filter-clear").addEventListener("click", function () {
+      Object.keys(state.filters).forEach(function (key) { state.filters[key] = ALL; });
+      renderAll();
     });
     setupScrollLoading();
     el("date-input").addEventListener("change", function () {
