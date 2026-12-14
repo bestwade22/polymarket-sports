@@ -29,6 +29,13 @@
         </div>
       </div>
       <label class="checkbox"><input type="checkbox" id="live-toggle"> Live prices</label>
+      <div class="filter" role="group" aria-label="Filter games">
+        <span class="filter-label">Filter</span>
+        <button type="button" class="filter-btn active" data-filter="all">All</button>
+        <button type="button" class="filter-btn" data-filter="pre_game">Pre-game</button>
+        <button type="button" class="filter-btn" data-filter="lowest">Lowest</button>
+        <button type="button" class="filter-btn" data-filter="threshold">Threshold</button>
+      </div>
       <button id="refresh-btn">Refresh</button>
     </div>
   </header>
@@ -86,7 +93,7 @@
 
     <section class="panel">
       <h2>Games</h2>
-      <div class="table-wrap">
+      <div class="table-wrap" id="games-table-wrap">
         <table id="games-table">
           <thead>
             <tr>
@@ -102,11 +109,13 @@
               <th>Lowest (game) at</th>
               <th>Threshold</th>
               <th>Trigger</th>
+              <th>Result</th>
               <th>Status</th>
             </tr>
           </thead>
           <tbody></tbody>
         </table>
+        <div class="scroll-sentinel" id="games-sentinel" hidden>Loading older games...</div>
       </div>
     </section>
 

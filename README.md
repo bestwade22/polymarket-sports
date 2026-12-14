@@ -119,9 +119,23 @@ visible:
 | Pre-game | Both teams' pre-game mid prices |
 | Pre-game captured (HKT) | When the pre-game snapshot was taken |
 | Monitored | The team the bot is watching (the pre-game favourite) |
-| Lowest seen | The lowest bid the listener saw for the monitored team, and how far it fell from the pre-game mid |
+| Lowest (1H) | The lowest bid seen while the halftime cutoff still allowed a trade - the dip that was actually tradeable |
+| Lowest (game) | The lowest bid at any point in the game |
 | Threshold | The price the trigger fires at (pre-game mid × drop ratio) |
 | Trigger | The price the trigger actually fired at |
+| Result | The final score and winner, once the game is over (updated from the scoreboard) |
+| Status | The game's state (`armed`, `triggered`, `traded`, ...) |
+
+The trades table adds a **Result** column: once its game is over, each trade is
+settled against the final score and shown as WIN or LOSS with the profit or
+loss (a winning token pays 1.00 a share, a losing one 0.00 - or the recovery
+sell price when that order actually filled).
+
+The games table shows the selected day plus the days before it, and scrolling
+to the bottom loads older slates. The filter buttons bucket the loaded games by
+the data each one has: **Pre-game** (no snapshot yet), **Lowest** (a lowest bid
+is recorded but it never reached the threshold) and **Threshold** (the lowest
+bid reached the trigger threshold).
 
 All times are rendered in **Hong Kong time**, because the bot runs out of
 `ap-east-1` and is read from Hong Kong. The date picker selects an **ET**

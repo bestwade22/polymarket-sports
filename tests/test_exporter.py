@@ -335,4 +335,73 @@ def test_the_per_game_trades_carry_the_settlement():
     assert game["settled_pnl"] == 3.30
 
 
+# --- the game's own result ---------------------------------------------------
+
+
+def test_a_game_carries_its_final_result():
+    items = [_game_item()]
+    payload = build_dashboard(
+        "2026-11-16", store=FakeStore(items), results=[_result(110, 90)]
+    )
+
+    result = payload["games"][0]["result"]
+    assert result["final_score"] == "110-90"
+    assert result["away_score"] == 110
+    assert result["home_score"] == 90
+    assert result["winner"] == "away"
+    # The 76ers are the away team here, and they won.
+    assert result["monitored_won"] is True
+
+
+def test_the_monitored_team_can_lose_while_its_side_wins():
+    # Monitored team is home (Nets); the away team won.
+    items = [_game_item(monitored_team="Nets")]
+    payload = build_dashboard(
+        "2026-11-16", store=FakeStore(items), results=[_result(110, 90)]
+    )
+
+    result = payload["games"][0]["result"]
+    assert result["winner"] == "away"
+    assert result["monitored_won"] is False
+
+
+def test_an_unfinished_game_has_no_result():
+    payload = build_dashboard("2026-11-16", store=FakeStore([_game_item()]), results=[])
+    assert payload["games"][0]["result"] is None
+
+
+def test_a_game_without_a_known_matchup_has_no_result():
+    # The score feed matched a different pair, so nothing is settled.
+    other = {
+        "away_team": {"abbreviation": "lal"},
+        "home_team": {"abbreviation": "bos"},
+        "away_score": 100,
+        "home_score": 90,
+    }
+    payload = build_dashboard(
+        "2026-11-16", store=FakeStore([_game_item()]), results=[other]
+    )
+    assert payload["games"][0]["result"] is None
+
+
+def test_game_view_exposes_the_trigger_threshold():
+    view = game_view(_game_item(trigger_threshold=0.34))
+    assert view["trigger_threshold"] == 0.34
+
+
+def test_build_dashboard_can_skip_the_listener_and_logs():
+    # What the older days of a scroll batch ask for: games and trades only.
+    items = [
+        _game_item(),
+        _trade_item(),
+        {"sk": "LOG#1794875400#0001", "slug": "nba-phi-bkn-2026-11-16", "message": "armed"},
+    ]
+    payload = build_dashboard(
+        "2026-11-16", store=FakeStore(items), with_listener=False, with_logs=False
+    )
+    assert payload["logs"] == []
+    assert payload["games"]
+    assert payload["trades"]
+
+
 

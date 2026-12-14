@@ -131,3 +131,28 @@ def test_mid_falls_back_to_one_sided_book():
         {"asset_id": "tok", "bids": [{"price": "0.40", "size": "10"}], "asks": []}
     )
     assert tracker.mid("tok") == 0.40
+
+
+def test_a_zero_best_bid_hint_is_treated_as_no_bid():
+    # The feed reports an empty bid side as 0 rather than omitting it. A 0
+    # is not a real price (the minimum tick is 0.001), so the local book's
+    # own best bid is used instead of latching onto the 0.
+    tracker = BookTracker()
+    tracker.apply_book_frame(
+        {"asset_id": "tok", "bids": [{"price": "0.42", "size": "10"}], "asks": []}
+    )
+    tracker.apply_price_change_frame(
+        {
+            "market": "tok",
+            "price_changes": [
+                {"price": "0.42", "size": "10", "side": "BUY", "best_bid": "0", "best_ask": "0.50"}
+            ],
+        }
+    )
+    assert tracker.best_bid("tok") == 0.42
+
+
+def test_no_bid_at_all_is_none_not_zero():
+    tracker = BookTracker()
+    tracker.apply_book_frame({"asset_id": "tok", "bids": [], "asks": [{"price": "0.5", "size": "10"}]})
+    assert tracker.best_bid("tok") is None

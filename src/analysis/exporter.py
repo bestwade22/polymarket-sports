@@ -18,7 +18,12 @@ from datetime import date, datetime, timezone
 from typing import Any, Optional
 
 from config.settings import EXPORT_DIR, settings, today_et
-from src.analysis.settlement import settle_trade
+from src.analysis.settlement import (
+    match_result,
+    settle_trade,
+    team_abbreviation,
+    team_role,
+)
 from src.api.dynamo_store import DynamoStore
 from src.trade.window import window_is_open
 
@@ -47,6 +52,17 @@ def _num(value: Any) -> Optional[float]:
 def _num_or(value: Any, fallback: float = 0.0) -> float:
     number = _num(value)
     return fallback if number is None else number
+
+
+def _score(value: Any) -> Optional[int]:
+    """An integer score, or None when it is missing."""
+    number = _num(value)
+    if number is None:
+        return None
+    try:
+        return int(number)
+    except (TypeError, ValueError):
+        return None
 
 
 def _prices_view(prices: Any) -> dict[str, Any]:
@@ -140,6 +156,9 @@ def game_view(game: dict[str, Any]) -> dict[str, Any]:
         "lowest_bid_first_half_clock": game.get("lowest_bid_first_half_clock"),
         "lowest_bid_first_half_game_clock": game.get("lowest_bid_first_half_game_clock"),
         "polymarket_url": _polymarket_url(slug),
+        # The trigger price the pre-game snapshot armed the game with: the
+        # monitored team's pre-game mid times the drop ratio. It is the
+        # threshold the "Threshold" filter compares the lowest bid against.
         "trigger_threshold": _num(game.get("trigger_threshold")),
         "trigger_price": _num(game.get("trigger_price")),
         "triggered_at": _num(game.get("triggered_at")),
@@ -157,6 +176,46 @@ def game_view(game: dict[str, Any]) -> dict[str, Any]:
         "away_standings": game.get("away_standings"),
         "home_standings": game.get("home_standings"),
         "open_interest": game.get("open_interest"),
+    }
+
+
+def game_result(
+    game: dict[str, Any],
+    results: Optional[list[dict[str, Any]]],
+) -> Optional[dict[str, Any]]:
+    """The final result of a game, as the dashboard shows it.
+
+    Returns ``{"away_score", "home_score", "final_score", "winner",
+    "monitored_won", "status"}`` or None while the game is unfinished.
+
+    ``winner`` is the winning side ("away" / "home") and ``monitored_won``
+    says whether the team the bot was watching won - the two are different
+    questions when the bot monitored the away team and the home team won.
+    """
+    if not results:
+        return None
+    result = match_result(game, results)
+    if result is None:
+        return None
+
+    away_score = _score(result.get("away_score"))
+    home_score = _score(result.get("home_score"))
+    if away_score is None or home_score is None or away_score == home_score:
+        return None
+
+    winner = "away" if away_score > home_score else "home"
+    monitored = team_abbreviation(game.get("monitored_team"), game)
+    monitored_role = team_role(game, monitored) if monitored else None
+
+    return {
+        "away_score": away_score,
+        "home_score": home_score,
+        "final_score": f"{away_score}-{home_score}",
+        "winner": winner,
+        # The abbreviation of the winning team, for the table cell.
+        "winner_abbr": game.get(f"{winner}_abbr"),
+        "monitored_won": (monitored_role == winner) if monitored_role else None,
+        "status": result.get("status"),
     }
 
 
@@ -347,6 +406,8 @@ def build_dashboard(
     store: Optional[DynamoStore] = None,
     live_prices: Optional[dict[str, dict[str, Any]]] = None,
     results: Optional[list[dict[str, Any]]] = None,
+    with_listener: bool = True,
+    with_logs: bool = True,
 ) -> dict[str, Any]:
     """Build the dashboard payload for one ET date.
 
@@ -359,6 +420,10 @@ def build_dashboard(
     or a loss. When it is absent the trades stay pending - the results are
     fetched by the caller (see :func:`fetch_results`), so this function
     never touches the network.
+
+    ``with_listener`` and ``with_logs`` trim the payload for the extra days
+    the dashboard appends while scrolling: an older day needs its games and
+    trades, not a second copy of the listener panel or the activity log.
     """
     dynamo = store or DynamoStore()
     target = day or today_et().isoformat()
@@ -369,9 +434,9 @@ def build_dashboard(
     # The listener's health, its scale-up/down times and the day's window.
     # Each read is independent: a missing record is not an error, it just
     # means the dashboard has nothing to show for that part.
-    health = _safe_read(lambda: dynamo.get_listener_health(target))
-    scale = _safe_read(lambda: dynamo.get_scale_record(target))
-    window = _safe_read(lambda: dynamo.get_schedule_window(target))
+    health = _safe_read(lambda: dynamo.get_listener_health(target)) if with_listener else None
+    scale = _safe_read(lambda: dynamo.get_scale_record(target)) if with_listener else None
+    window = _safe_read(lambda: dynamo.get_schedule_window(target)) if with_listener else None
 
     results = results or []
 
@@ -389,6 +454,10 @@ def build_dashboard(
     for game in games:
         slug = str(game.get("slug"))
         view = game_view(game)
+        # The game's final result, once the game is over. It is attached to
+        # every game (not just traded ones) so the dashboard can show the
+        # score for the whole slate.
+        view["result"] = game_result(game, results)
         slug_trades = trades_by_slug.get(slug, [])
         view["trade_count"] = len(slug_trades)
         view["trades"] = [trade_view(t, game, results) for t in slug_trades]
@@ -461,7 +530,7 @@ def build_dashboard(
                 "fields": l.get("fields"),
             }
             for l in logs
-        ],
+        ] if with_logs else [],
         "summary": {
             "game_count": len(game_views),
             "trade_count": len(trades),

@@ -5,23 +5,37 @@ credentials - it calls this through API Gateway.
 
 Query parameters:
     ``date``   - the ET date, YYYY-MM-DD. Defaults to today.
+    ``days``   - how many ET days to return ending at ``date``, newest
+                 first. Defaults to 1. The dashboard's scroll uses it to
+                 load older games in one request per batch.
     ``live``   - ``1`` to fetch live CLOB prices for mark-to-market.
 
 The ``date`` is an **ET** date because that is what the DynamoDB
 ``DATE#<day>`` partitions and the Polymarket event slugs are keyed on. The
 dashboard's date picker works in HKT and converts before it calls the API,
 so the two never disagree.
+
+The first day is the full payload (listener panel, logs, summary). The
+extra days are trimmed to their games and trades - the dashboard appends
+them to the same tables, and the listener panel and activity log belong to
+the selected day only.
 """
 
 import json
 import logging
-from datetime import datetime
+from datetime import date, datetime, timedelta
+from functools import lru_cache
 from typing import Any, Dict
 from zoneinfo import ZoneInfo
 
 from lambda_handlers.common import apply_secrets, configure_logging
 
 logger = logging.getLogger(__name__)
+
+# A hard cap on how many days one request may return. The dashboard asks
+# for a small batch at a time while scrolling; the cap stops a stray
+# parameter from turning one request into a very long DynamoDB walk.
+MAX_DAYS = 14
 
 
 def _parse_date(raw: Any) -> str:
@@ -31,6 +45,34 @@ def _parse_date(raw: Any) -> str:
         except ValueError:
             pass
     return datetime.now(ZoneInfo("America/New_York")).date().isoformat()
+
+
+def _parse_days(raw: Any) -> int:
+    """The number of days to return, clamped to 1..MAX_DAYS."""
+    try:
+        days = int(str(raw))
+    except (TypeError, ValueError):
+        return 1
+    return max(1, min(MAX_DAYS, days))
+
+
+def _day_list(day: str, days: int) -> list[str]:
+    """The ET days to return, newest first, ending at ``day``."""
+    anchor = date.fromisoformat(day)
+    return [(anchor - timedelta(days=offset)).isoformat() for offset in range(days)]
+
+
+@lru_cache(maxsize=64)
+def _cached_results(day: str) -> list[dict[str, Any]]:
+    """A past day's final results, fetched once per warm invocation.
+
+    A finished game never changes its score, so a day that is entirely in
+    the past can be cached. The newest day is never cached - a game on it
+    may still be in progress.
+    """
+    from src.analysis.exporter import fetch_results
+
+    return fetch_results(day)
 
 
 def _query_params(event: Dict[str, Any]) -> Dict[str, Any]:
@@ -83,7 +125,11 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
 
     params = _query_params(event or {})
     day = _parse_date(params.get("date"))
-    logger.info("dashboard-api: date=%s live=%s", day, params.get("live"))
+    days = _parse_days(params.get("days"))
+    # Newest first: ``date`` is the day the reader selected, and the days
+    # before it are the older slates the table appends while scrolling.
+    day_list = _day_list(day, days)
+    logger.info("dashboard-api: date=%s days=%d live=%s", day, days, params.get("live"))
     # The request id ties this log line to the CloudWatch X-Amzn-RequestId
     # header, so a browser-side error can be matched to a single
     # invocation.
@@ -97,13 +143,45 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
     )
 
     try:
-        logger.info("dashboard-api: building for %s", day)
+        logger.info("dashboard-api: building for %s (%d day(s))", day, days)
         # The finished games of the slate, so a trade whose game is over is
         # settled and shown as a win or a loss. A failure here leaves the
         # trades pending - it must not fail the page.
-        results = fetch_results(day)
-        logger.info("dashboard-api: %d finished game(s) for %s", len(results), day)
-        payload = build_dashboard(day, results=results)
+        #
+        # A game only finishes once, so a slate's results never change:
+        # a day whose slate is entirely in the past is fetched once per
+        # warm invocation. The newest day is always fetched, because a
+        # game may still be in progress.
+        results_by_day: dict[str, list[dict[str, Any]]] = {}
+        for day_key in day_list:
+            if day_key == day_list[0]:
+                results_by_day[day_key] = fetch_results(day_key)
+            else:
+                results_by_day[day_key] = _cached_results(day_key)
+        logger.info(
+            "dashboard-api: finished game(s) per day: %s",
+            {key: len(value) for key, value in results_by_day.items()},
+        )
+
+        payload = build_dashboard(day, results=results_by_day[day])
+        extra_days = []
+        for day_key in day_list[1:]:
+            extra = build_dashboard(
+                day_key,
+                results=results_by_day[day_key],
+                with_listener=False,
+                with_logs=False,
+            )
+            # Only the parts the dashboard appends; the summary and config
+            # belong to the selected day.
+            extra_days.append(
+                {
+                    "date": extra.get("date"),
+                    "games": extra.get("games") or [],
+                    "trades": extra.get("trades") or [],
+                }
+            )
+        payload["extra_days"] = extra_days
         logger.info("dashboard-api: built, %d games %d trades %d logs",
                    len(payload.get("games") or []),
                    len(payload.get("trades") or []),
@@ -127,7 +205,10 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         try:
             live = fetch_live_prices(payload.get("games") or [])
             logger.info("dashboard-api: got live prices for %d games", len(live))
-            payload = build_dashboard(day, live_prices=live, results=results)
+            # Rebuild with the live prices, keeping the extra days and the
+            # first day's full payload (listener panel, logs, summary).
+            payload = build_dashboard(day, live_prices=live, results=results_by_day[day])
+            payload["extra_days"] = extra_days
         except Exception as exc:  # noqa: BLE001
             logger.warning("dashboard-api: WARNING live price fetch failed: %s", exc)
             # Continue without live prices, don't fail the whole response

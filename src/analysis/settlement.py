@@ -96,7 +96,7 @@ def team_abbreviation(team: Any, game: Optional[dict[str, Any]] = None) -> str:
     return lowered
 
 
-def _team_role(game: dict[str, Any], abbr: str) -> Optional[str]:
+def team_role(game: dict[str, Any], abbr: str) -> Optional[str]:
     """The side ("away" or "home") a team abbreviation plays on.
 
     The final scores are ordered away-then-home, so the abbreviation has to
@@ -116,6 +116,10 @@ def _team_role(game: dict[str, Any], abbr: str) -> Optional[str]:
             return role
 
     return None
+
+
+# Kept as the internal name the settlement code already used.
+_team_role = team_role
 
 def match_result(
     game: dict[str, Any],

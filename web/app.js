@@ -25,6 +25,24 @@
 
   var REFRESH_MS = 20000;
 
+  /* --- view state -------------------------------------------------------
+   *
+   * The table can show several slates at once: the selected day plus the
+   * older days appended while scrolling. Everything the render functions
+   * need is kept here, so a filter change can re-render without a fetch.
+   */
+
+  var DAYS_PER_BATCH = 3;      // ET days requested per scroll batch
+  var MAX_LOADED_DAYS = 14;    // matches MAX_DAYS in dashboard_api
+
+  var state = {
+    days: [],        // newest first: [{ date, games: [], trades: [] }]
+    filter: "all",   // all | pre_game | lowest | threshold
+    loading: false,
+    exhausted: false,
+    lastPayload: null
+  };
+
   /* --- diagnostics ------------------------------------------------------
    *
    * Every step of the fetch/render lifecycle is recorded here. The entries
@@ -470,11 +488,13 @@
       ' title="Open on Polymarket">' + text + " &#8599;</a>";
   }
 
-  function renderGames(games) {
+  function renderGames(games, appendGroupLabel) {
     var tbody = document.querySelector("#games-table tbody");
-    tbody.innerHTML = "";
+    if (!appendGroupLabel) tbody.innerHTML = "";
     if (!games || !games.length) {
-      tbody.innerHTML = '<tr><td colspan="13" class="empty">No games for this date</td></tr>';
+      if (!appendGroupLabel) {
+        tbody.innerHTML = '<tr><td colspan="14" class="empty">No games for this date</td></tr>';
+      }
       return;
     }
     games.forEach(function (g) {
@@ -511,9 +531,54 @@
           ' <span class="muted">' + escapeHtml(fmtHktFromEpoch(g.lowest_bid_ts)) + "</span></td>" +
         '<td class="num">' + fmtPrice(g.trigger_threshold) + "</td>" +
         '<td class="num">' + fmtPrice(g.trigger_price) + "</td>" +
+        "<td>" + fmtGameResult(g.result) + "</td>" +
         "<td>" + pill(g.status) + "</td>";
       tbody.appendChild(tr);
     });
+  }
+
+  // The game's final result: the score, the winner, and whether the team
+  // the bot was watching won. It is shown for every game, not just traded
+  // ones, so the whole slate reads as a set of finished games.
+  function fmtGameResult(result) {
+    if (!result) return '<span class="muted">-</span>';
+    var html = '<span class="muted">' + escapeHtml(result.final_score || "") + "</span>";
+    if (result.winner_abbr) {
+      html += " " + escapeHtml(String(result.winner_abbr).toUpperCase()) + " won";
+    }
+    if (result.monitored_won === true) {
+      html += ' <span class="pos">monitored won</span>';
+    } else if (result.monitored_won === false) {
+      html += ' <span class="neg">monitored lost</span>';
+    }
+    return html;
+  }
+
+  /* --- game filters -----------------------------------------------------
+   *
+   * The filter buckets a game by the data it actually has, not by its
+   * status string (which only says what the bot did, not what the market
+   * did):
+   *
+   *   pre_game  - no pre-game snapshot yet, so nothing is priced
+   *   lowest    - a lowest bid is recorded, but it never reached the
+   *               trigger threshold
+   *   threshold - the lowest bid reached (or crossed) the threshold
+   */
+  function hasNumber(v) { return v !== null && v !== undefined && v !== "" && !isNaN(Number(v)); }
+
+  function gameBucket(g) {
+    if (!hasNumber(g.pre_game_mid) && !hasNumber(g.trigger_threshold)) return "pre_game";
+    if (!hasNumber(g.lowest_bid)) return "lowest";
+    if (hasNumber(g.trigger_threshold) && Number(g.lowest_bid) <= Number(g.trigger_threshold)) {
+      return "threshold";
+    }
+    return "lowest";
+  }
+
+  function matchesFilter(g) {
+    if (state.filter === "all") return true;
+    return gameBucket(g) === state.filter;
   }
 
   // The drop from the pre-game mid, as a percentage. It is what makes the
@@ -526,11 +591,13 @@
     return ' <span class="muted">(' + (pct >= 0 ? "-" : "+") + Math.abs(pct).toFixed(1) + "%)</span>";
   }
 
-  function renderTrades(trades) {
+  function renderTrades(trades, appendGroupLabel) {
     var tbody = document.querySelector("#trades-table tbody");
-    tbody.innerHTML = "";
+    if (!appendGroupLabel) tbody.innerHTML = "";
     if (!trades || !trades.length) {
-      tbody.innerHTML = '<tr><td colspan="11" class="empty">No trades yet</td></tr>';
+      if (!appendGroupLabel) {
+        tbody.innerHTML = '<tr><td colspan="11" class="empty">No trades yet</td></tr>';
+      }
       return;
     }
     trades.forEach(function (t) {
@@ -582,6 +649,77 @@
     return html;
   }
 
+  /* --- the multi-day table ----------------------------------------------
+   *
+   * The games table can hold several slates at once. Each loaded day is
+   * rendered as its own group (a label row, then its games), and the
+   * filter is applied per group so an empty day disappears entirely
+   * instead of leaving a label with nothing under it.
+   */
+
+  function flatten(gamesByDay) {
+    var out = [];
+    gamesByDay.forEach(function (day) {
+      (day.games || []).forEach(function (g) { out.push(g); });
+    });
+    return out;
+  }
+
+  function renderAll() {
+    var tbody = document.querySelector("#games-table tbody");
+    tbody.innerHTML = "";
+
+    var shown = 0;
+    state.days.forEach(function (day) {
+      var games = (day.games || []).filter(matchesFilter);
+      if (!games.length) return;
+      shown += games.length;
+      renderGames(games, shown !== games.length);
+      // The day label is inserted before the games of that day.
+      var label = document.createElement("tr");
+      label.className = "date-group-row";
+      label.innerHTML = '<td colspan="14">' + escapeHtml(day.date || "") + "</td>";
+      tbody.insertBefore(label, tbody.children[tbody.children.length - games.length]);
+    });
+
+    if (!shown) {
+      tbody.innerHTML = '<tr><td colspan="14" class="empty">No games for this filter</td></tr>';
+    }
+
+    // Counts on the filter buttons, so an empty bucket is visible before
+    // it is clicked.
+    var counts = { all: 0, pre_game: 0, lowest: 0, threshold: 0 };
+    flatten(state.days).forEach(function (g) { counts[gameBucket(g)] += 1; counts.all += 1; });
+    document.querySelectorAll(".filter-btn").forEach(function (btn) {
+      var key = btn.getAttribute("data-filter");
+      var span = btn.querySelector(".count");
+      if (!span) {
+        span = document.createElement("span");
+        span.className = "count";
+        btn.appendChild(span);
+      }
+      span.textContent = counts[key] !== undefined ? counts[key] : "";
+    });
+
+    renderTrades(flattenTrades(), true);
+  }
+
+  function flattenTrades() {
+    var out = [];
+    state.days.forEach(function (day) {
+      (day.trades || []).forEach(function (t) { out.push(t); });
+    });
+    return out;
+  }
+
+  function setFilter(filter) {
+    state.filter = filter;
+    document.querySelectorAll(".filter-btn").forEach(function (btn) {
+      btn.classList.toggle("active", btn.getAttribute("data-filter") === filter);
+    });
+    renderAll();
+  }
+
   function renderLogs(logs) {
     var box = el("log");
     box.innerHTML = "";
@@ -601,6 +739,106 @@
     });
   }
 
+  function dayFromPayload(data) {
+    return { date: data.date, games: data.games || [], trades: data.trades || [] };
+  }
+
+  /* --- scroll loading ----------------------------------------------------
+   *
+   * Scrolling the games table loads older slates. The next request asks for
+   * the days immediately before the oldest one loaded, so the table grows
+   * backwards in time without gaps, and it stops at MAX_LOADED_DAYS (the
+   * API's own cap).
+   */
+
+  function oldestLoadedDate() {
+    return state.days.length ? state.days[state.days.length - 1].date : null;
+  }
+
+  function loadOlder() {
+    if (state.loading || state.exhausted) return;
+    var oldest = oldestLoadedDate();
+    if (!oldest) return;
+
+    state.loading = true;
+    var sentinel = el("games-sentinel");
+    if (sentinel) {
+      sentinel.hidden = false;
+      sentinel.textContent = "Loading older games...";
+    }
+
+    // The API returns ``days`` days ending at ``date``, newest first, so the
+    // day before the oldest loaded one is the new newest of the next batch.
+    var anchor = shiftDays(oldest, -1);
+    var url = apiBase() + "?date=" + encodeURIComponent(anchor) + "&days=" + DAYS_PER_BATCH;
+
+    diag("info", "GET older " + url, { url: url, at: new Date().toLocaleTimeString() });
+    fetch(url)
+      .then(function (r) {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      })
+      .then(function (data) {
+        var batch = [dayFromPayload(data)].concat(
+          (data.extra_days || []).map(function (extra) {
+            return { date: extra.date, games: extra.games || [], trades: extra.trades || [] };
+          })
+        );
+        // Guard against appending the same day twice (the sentinel can fire
+        // more than once while a request is in flight).
+        var known = {};
+        state.days.forEach(function (d) { known[d.date] = true; });
+        var added = 0;
+        batch.forEach(function (d) {
+          if (d.date && !known[d.date]) {
+            known[d.date] = true;
+            state.days.push(d);
+            added += 1;
+          }
+        });
+        if (state.days.length >= MAX_LOADED_DAYS) state.exhausted = true;
+        // Nothing new came back (or the batch had no games): there is
+        // nothing older to show, and asking again would loop forever.
+        if (!added || !batch.some(function (d) { return (d.games || []).length; })) {
+          state.exhausted = true;
+        }
+        renderAll();
+      })
+      .catch(function (err) {
+        diag("error", "older games failed: " + (err && err.message ? err.message : err), {
+          url: url,
+          at: new Date().toLocaleTimeString()
+        });
+      })
+      .then(function () {
+        state.loading = false;
+        if (sentinel) {
+          // Keep the sentinel in the layout when there is more to load:
+          // a hidden sentinel can never intersect, so hiding it would stop
+          // the scroll from ever asking for the next batch.
+          sentinel.hidden = state.exhausted;
+          sentinel.textContent = state.exhausted ? "No older games" : "";
+        }
+      });
+  }
+
+  function setupScrollLoading() {
+    var sentinel = el("games-sentinel");
+    var wrap = el("games-table-wrap");
+    if (!sentinel || !wrap || typeof IntersectionObserver === "undefined") return;
+    // The sentinel sits at the bottom of the scroll area, so it intersects
+    // exactly when the reader has scrolled to the end of what is loaded.
+    var observer = new IntersectionObserver(
+      function (entries) {
+        entries.forEach(function (entry) {
+          if (entry.isIntersecting) loadOlder();
+        });
+      },
+      { root: wrap, rootMargin: "200px" }
+    );
+    observer.observe(sentinel);
+  }
+
   function setStatus(ok, message) {
     var dot = el("status-dot");
     dot.className = "dot " + (ok ? "ok" : "err");
@@ -613,7 +851,10 @@
     // so the ET date is derived here.
     var hktDate = el("date-input").value || hktToday();
     var date = etDateForHkt(hktDate);
-    var url = apiBase() + "?date=" + encodeURIComponent(date);
+    // One request per batch: the selected day plus the days before it, so
+    // the first paint already fills the table and the scroll only has to
+    // ask for more.
+    var url = apiBase() + "?date=" + encodeURIComponent(date) + "&days=" + DAYS_PER_BATCH;
     if (el("live-toggle").checked) url += "&live=1";
 
     var startedAt = new Date().toLocaleTimeString();
@@ -684,11 +925,27 @@
       })
       .then(function (data) {
         diag("info", "rendering dashboard", { url: url, status: 200, at: new Date().toLocaleTimeString() });
+        state.lastPayload = data;
+        // A fresh load replaces everything: the selected day first, then
+        // the older days the API returned in the same request.
+        state.days = [dayFromPayload(data)].concat(
+          (data.extra_days || []).map(function (extra) {
+            return { date: extra.date, games: extra.games || [], trades: extra.trades || [] };
+          })
+        );
+        state.exhausted = state.days.length >= MAX_LOADED_DAYS;
+
         renderSummary(data.summary);
         renderListener(data.listener);
-        renderGames(data.games);
-        renderTrades(data.trades);
+        renderAll();
         renderLogs(data.logs);
+        // After a fresh load the sentinel is back in play, unless the
+        // loaded batch already reached the cap.
+        var sentinel = el("games-sentinel");
+        if (sentinel) {
+          sentinel.hidden = state.exhausted;
+          sentinel.textContent = state.exhausted ? "No older games" : "";
+        }
         var cfg = data.config || {};
         // Show both dates: the HKT day the reader picked, and the ET slate
         // it maps to (which is what the data is actually keyed on).
@@ -796,6 +1053,15 @@
 
     el("refresh-btn").addEventListener("click", refresh);
     el("live-toggle").addEventListener("change", refresh);
+
+    // The filter buttons only re-render what is already loaded - they never
+    // refetch, so switching between them is instant.
+    document.querySelectorAll(".filter-btn").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        setFilter(btn.getAttribute("data-filter") || "all");
+      });
+    });
+    setupScrollLoading();
     el("date-input").addEventListener("change", function () {
       closeCalendar();
       refresh();

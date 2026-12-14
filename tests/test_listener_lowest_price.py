@@ -124,6 +124,26 @@ def test_the_opponent_price_does_not_move_the_lowest_bid():
     assert listener._lowest_bids.get("nba-phi-bkn-2026-11-16") == 0.60
 
 
+def test_a_zero_bid_is_not_recorded_as_the_lowest():
+    # The CLOB feed reports an empty side of the book as 0, not as a missing
+    # field. A team that never traded at 0 must not show a -100% low.
+    listener, store, queue = _listener()
+    _push_bid(listener, "token-phi", "0.60")
+    _push_bid(listener, "token-phi", "0")
+
+    assert listener._lowest_bids["nba-phi-bkn-2026-11-16"] == 0.60
+
+
+def test_a_zero_bid_does_not_set_the_first_lowest():
+    # A 0 arriving before any real price must leave nothing recorded, so the
+    # dashboard shows "-" rather than 0.000.
+    listener, store, queue = _listener()
+    _push_bid(listener, "token-phi", "0")
+
+    assert listener._lowest_bids.get("nba-phi-bkn-2026-11-16") is None
+    assert listener._lowest_bid_first_half.get("nba-phi-bkn-2026-11-16") is None
+
+
 def test_flushing_writes_the_lowest_bid_to_dynamodb():
     listener, store, queue = _listener()
     _push_bid(listener, "token-phi", "0.50")

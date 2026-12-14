@@ -393,8 +393,13 @@ class Listener:
         The minimum is kept in memory and flushed on a timer (and on the
         trigger) rather than on every tick - writing on every tick would
         put the listener in a hot loop against DynamoDB.
+
+        A bid of zero (or no bid at all) is skipped: an empty side of the
+        book is reported as 0 by the feed, and it is not a price the market
+        ever traded at. Latching onto it would show a -100% low for a team
+        that never dropped there.
         """
-        if best_bid is None:
+        if best_bid is None or best_bid <= 0:
             return
         slug = str(game.get("slug"))
         token_id = str(game.get("monitored_token_id") or "")

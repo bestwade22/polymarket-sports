@@ -97,11 +97,15 @@ class OrderBook:
             side = "buy" if price in self.bids else "sell"
             self.apply_level(price, size, side)
 
+        # A side with no resting orders is reported as 0 by the CLOB feed,
+        # not omitted. Storing that 0 as the top of book would make "no bid"
+        # indistinguishable from a real bid at zero, and the listener's
+        # low-water mark would latch onto it.
         best_bid = parse_float(change.get("best_bid"))
-        if best_bid is not None:
+        if best_bid is not None and best_bid > 0:
             self.best_bid_hint = best_bid
         best_ask = parse_float(change.get("best_ask"))
-        if best_ask is not None:
+        if best_ask is not None and best_ask > 0:
             self.best_ask_hint = best_ask
 
     # --- reads -------------------------------------------------------------
@@ -110,19 +114,19 @@ class OrderBook:
     def best_bid(self) -> Optional[float]:
         # The feed's reported top-of-book wins when present: the local book
         # is only a fallback because price_change frames can omit levels.
-        if self.best_bid_hint is not None:
+        # A zero price is "no bid", never a real one - the minimum tick is
+        # 0.001 - so it is treated as missing rather than returned.
+        if self.best_bid_hint is not None and self.best_bid_hint > 0:
             return self.best_bid_hint
-        if self.bids:
-            return max(self.bids)
-        return None
+        positive = [price for price in self.bids if price > 0]
+        return max(positive) if positive else None
 
     @property
     def best_ask(self) -> Optional[float]:
-        if self.best_ask_hint is not None:
+        if self.best_ask_hint is not None and self.best_ask_hint > 0:
             return self.best_ask_hint
-        if self.asks:
-            return min(self.asks)
-        return None
+        positive = [price for price in self.asks if price > 0]
+        return min(positive) if positive else None
 
     @property
     def mid(self) -> Optional[float]:
