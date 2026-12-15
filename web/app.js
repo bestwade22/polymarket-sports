@@ -39,7 +39,8 @@
   var state = {
     days: [],        // newest first: [{ date, games: [], trades: [] }]
     filters: {       // one dropdown per field; "all" means no constraint
-      date: "all",
+      dateFrom: "all",
+      dateTo: "all",
       status: "all",
       threshold: "all",
       lowest: "all",
@@ -138,11 +139,6 @@
     if (fromQuery) return fromQuery;
     if (window.API_BASE) return window.API_BASE;
     return "/dashboard";
-  }
-
-  function etToday() {
-    // The bot's dates are ET dates, so the default date must be the ET today.
-    return inZone("America/New_York", new Date(), "date");
   }
 
   function hktToday() {
@@ -620,7 +616,10 @@
 
   function matchesFilters(g, day) {
     var f = state.filters;
-    if (f.date !== ALL && day !== f.date) return false;
+    // A date range: each end is optional, and ISO dates compare as text.
+    var key = String(day || "");
+    if (f.dateFrom !== ALL && key < f.dateFrom) return false;
+    if (f.dateTo !== ALL && key > f.dateTo) return false;
     if (f.status !== ALL && String(g.status || "") !== f.status) return false;
     if (f.threshold !== ALL && !inBucket(g.trigger_threshold, f.threshold)) return false;
     if (f.lowest !== ALL && !inBucket(g.lowest_bid, f.lowest)) return false;
@@ -716,11 +715,11 @@
     var tbody = document.querySelector("#games-table tbody");
     tbody.innerHTML = "";
 
-    var shown = 0;
+    var shownGames = [];
     state.days.forEach(function (day) {
       var games = (day.games || []).filter(function (g) { return matchesFilters(g, day.date); });
       if (!games.length) return;
-      shown += games.length;
+      games.forEach(function (g) { shownGames.push(g); });
       renderGames(games, true);
       // The day label is inserted before the games of that day.
       var label = document.createElement("tr");
@@ -729,12 +728,55 @@
       tbody.insertBefore(label, tbody.children[tbody.children.length - games.length]);
     });
 
-    if (!shown) {
+    if (!shownGames.length) {
       tbody.innerHTML = '<tr><td colspan="14" class="empty">No games for this filter</td></tr>';
     }
 
+    // The summary describes what is on screen, not what the last request
+    // happened to return for one day: with several days loaded (and a
+    // filter applied) the two are different numbers.
+    renderSummaryForGames(shownGames);
     renderFilterOptions();
     renderTrades(flattenTrades(), true);
+  }
+
+  // The same figures the API's summary carries, but over the games that
+  // are actually displayed.
+  function renderSummaryForGames(games) {
+    var counts = { armed: 0, triggered: 0, traded: 0, trades: 0, wins: 0, losses: 0 };
+    var realised = 0, settled = 0, mark = 0;
+
+    games.forEach(function (g) {
+      var status = String(g.status || "");
+      if (status === "armed") counts.armed += 1;
+      else if (status === "triggered") counts.triggered += 1;
+      else if (status === "traded") counts.traded += 1;
+
+      var trades = g.trades || [];
+      counts.trades += trades.length;
+      trades.forEach(function (t) {
+        if (String(t.outcome || "") === "win") counts.wins += 1;
+        else if (String(t.outcome || "") === "loss") counts.losses += 1;
+      });
+
+      realised += Number(g.realised_pnl) || 0;
+      settled += Number(g.settled_pnl) || 0;
+      mark += Number(g.mark_to_market) || 0;
+    });
+
+    renderSummary({
+      game_count: games.length,
+      armed_count: counts.armed,
+      triggered_count: counts.triggered,
+      traded_count: counts.traded,
+      trade_count: counts.trades,
+      wins: counts.wins,
+      losses: counts.losses,
+      settled_pnl: settled,
+      realised_pnl: realised,
+      mark_to_market: mark,
+      total_pnl: settled + realised + mark
+    });
   }
 
   // Rebuild each dropdown from the loaded data. The current selection is
@@ -752,17 +794,24 @@
 
     var dates = [];
     state.days.forEach(function (d) { if (d.date) dates.push(d.date); });
+    dates.sort().reverse();
     var statuses = unique(games.map(function (g) { return String(g.status || ""); }));
     var thresholds = unique(games.map(function (g) { return priceBucket(g.trigger_threshold); }));
     var lowests = unique(games.map(function (g) { return priceBucket(g.lowest_bid); }));
     var results = unique(games.map(resultKey));
 
-    fillSelect("filter-date", dates.map(function (d) { return { value: d, label: d }; }), state.filters.date);
+    // The two ends of the date range offer the same dates; "All" means the
+    // range is open at that end.
+    var dateOptions = dates.map(function (d) { return { value: d, label: d }; });
+    fillSelect("filter-date-from", dateOptions, state.filters.dateFrom);
+    fillSelect("filter-date-to", dateOptions, state.filters.dateTo);
     fillSelect("filter-status", statuses.map(function (s) { return { value: s, label: s || "-" }; }), state.filters.status);
     fillSelect("filter-threshold", thresholds.map(function (b) { return { value: b, label: b }; }), state.filters.threshold);
     fillSelect("filter-lowest", lowests.map(function (b) { return { value: b, label: b }; }), state.filters.lowest);
     fillSelect("filter-result", results.map(function (r) { return { value: r, label: r }; }), state.filters.result);
 
+    // How much of what is loaded survives the filters, so a narrow filter
+    // is visible before the table is read.
     var shown = 0;
     state.days.forEach(function (day) {
       (day.games || []).forEach(function (g) {
@@ -959,10 +1008,9 @@
 
   function refresh(opts) {
     opts = opts || {};
-    // The date input holds the HKT date the reader picked. The API and
-    // DynamoDB are keyed on the ET slate played out during that HKT day,
-    // so the ET date is derived here.
-    var hktDate = el("date-input").value || hktToday();
+    // Dates are stored under the ET slate, and the filters list those
+    // dates, so the range reads as ET dates.
+    var hktDate = hktToday();
     var date = etDateForHkt(hktDate);
     // One request per batch: the selected day plus the days before it, so
     // the first paint already fills the table and the scroll only has to
@@ -1070,12 +1118,11 @@
           sentinel.textContent = state.exhausted ? "No older games" : "";
         }
         var cfg = data.config || {};
-        // Show both dates: the HKT day the reader picked, and the ET slate
-        // it maps to (which is what the data is actually keyed on).
+        // The newest ET slate loaded, and the HKT day it plays out on.
         setStatus(true,
           "Updated " + new Date().toLocaleTimeString() +
-          " | HKT " + hktDateForEt(data.date) +
-          " (ET " + data.date + ")" +
+          " | newest slate ET " + data.date +
+          " (HKT " + hktDateForEt(data.date) + ")" +
           " | drop ratio " + cfg.price_drop_ratio +
           " | " + (cfg.dry_run ? "DRY RUN" : "LIVE"));
         diag("info", "rendered ok", { url: url, status: 200, at: new Date().toLocaleTimeString() });
@@ -1091,96 +1138,17 @@
       });
   }
 
-  /* --- calendar --------------------------------------------------------- */
-
-  var calMonth = null;   // "YYYY-MM" of the HKT month on screen
-  var calAnchor = null;  // the HKT date the calendar opens on
-
-  function monthLabel(ym) {
-    var parts = ym.split("-");
-    var d = new Date(Number(parts[0]), Number(parts[1]) - 1, 1);
-    return d.toLocaleDateString("en-GB", { month: "long", year: "numeric" });
-  }
-
-  function renderCalendar() {
-    if (!calMonth) return;
-    el("cal-title").textContent = monthLabel(calMonth);
-
-    var parts = calMonth.split("-");
-    var year = Number(parts[0]);
-    var month = Number(parts[1]) - 1;
-    var first = new Date(year, month, 1);
-    var daysInMonth = new Date(year, month + 1, 0).getDate();
-    // Monday-first grid.
-    var lead = (first.getDay() + 6) % 7;
-
-    var grid = el("cal-grid");
-    grid.innerHTML = "";
-    ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].forEach(function (d) {
-      var cell = document.createElement("div");
-      cell.className = "cal-dow";
-      cell.textContent = d;
-      grid.appendChild(cell);
-    });
-
-    // The calendar shows HKT dates; the selected one is the HKT date the
-    // currently loaded ET slate belongs to.
-    var selected = el("date-input").value;
-    for (var i = 0; i < lead; i++) {
-      grid.appendChild(document.createElement("div"));
-    }
-    for (var day = 1; day <= daysInMonth; day++) {
-      (function (day) {
-        var cell = document.createElement("button");
-        cell.type = "button";
-        cell.className = "cal-day";
-        cell.textContent = String(day);
-        var hktIso = year + "-" + pad(month + 1) + "-" + pad(day);
-        if (hktIso === selected) cell.classList.add("selected");
-        cell.addEventListener("click", function () {
-          // The date input holds the HKT date; the ET slate it maps to is
-          // derived when the API is called.
-          el("date-input").value = hktIso;
-          closeCalendar();
-          refresh();
-        });
-        grid.appendChild(cell);
-      })(day);
-    }
-  }
-
-  function openCalendar() {
-    calAnchor = el("date-input").value || hktToday();
-    calMonth = calAnchor.slice(0, 7);
-    el("calendar").hidden = false;
-    renderCalendar();
-  }
-
-  function closeCalendar() {
-    el("calendar").hidden = true;
-  }
-
-  function shiftMonth(delta) {
-    var parts = calMonth.split("-");
-    var d = new Date(Number(parts[0]), Number(parts[1]) - 1 + delta, 1);
-    calMonth = d.getFullYear() + "-" + pad(d.getMonth() + 1);
-    renderCalendar();
-  }
-
   /* --- init ------------------------------------------------------------- */
 
   function init() {
-    // The date input holds the HKT date; the ET slate it maps to is
-    // derived when the API is called.
-    el("date-input").value = hktToday();
-
     el("refresh-btn").addEventListener("click", function () { refresh(); });
     el("live-toggle").addEventListener("change", function () { refresh(); });
 
     // The filter dropdowns only re-render what is already loaded - they
     // never refetch.
     [
-      ["filter-date", "date"],
+      ["filter-date-from", "dateFrom"],
+      ["filter-date-to", "dateTo"],
       ["filter-status", "status"],
       ["filter-threshold", "threshold"],
       ["filter-lowest", "lowest"],
@@ -1196,37 +1164,6 @@
       renderAll();
     });
     setupScrollLoading();
-    el("date-input").addEventListener("change", function () {
-      closeCalendar();
-      refresh({ reset: true });
-    });
-
-    // Prev / next step by HKT day, because that is the calendar the reader
-    // is looking at: the arrow moves to the next evening's slate, which in
-    // HKT is the next morning.
-    el("date-prev").addEventListener("click", function () {
-      el("date-input").value = shiftDays(el("date-input").value, -1);
-      refresh({ reset: true });
-    });
-    el("date-next").addEventListener("click", function () {
-      el("date-input").value = shiftDays(el("date-input").value, 1);
-      refresh({ reset: true });
-    });
-    el("date-today").addEventListener("click", function () {
-      el("date-input").value = hktToday();
-      refresh({ reset: true });
-    });
-
-    // Clicking the date field opens the calendar; the native picker stays
-    // available through the calendar button next to it.
-    el("date-input").addEventListener("focus", openCalendar);
-    el("cal-prev").addEventListener("click", function () { shiftMonth(-1); });
-    el("cal-next").addEventListener("click", function () { shiftMonth(1); });
-
-    document.addEventListener("click", function (ev) {
-      var picker = document.querySelector(".date-picker");
-      if (picker && !picker.contains(ev.target)) closeCalendar();
-    });
 
     el("diag-toggle").addEventListener("click", function () {
       var panel = el("diag-log");

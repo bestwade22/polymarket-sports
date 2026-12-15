@@ -394,10 +394,11 @@ jobs:
           fi
           aws s3 sync web/ "s3://${BUCKET}/" --delete --exclude ".*"
 
-      # CloudFront caches the static files at the edge for 24 hours (the
-      # managed CachingOptimized policy), so a new upload in S3 is not
-      # visible until the cached copies expire. Invalidate them so the
-      # dashboard shows the new code straight after the deploy.
+      # CloudFront caches the static files at the edge, so a new upload in
+      # S3 is not visible until the cached copies expire. Invalidate the
+      # whole distribution ("/*") rather than a list of files: a list goes
+      # stale the moment a file is added or renamed, and the cost of an
+      # invalidation does not depend on how many paths it covers.
       - name: Invalidate the CloudFront cache
         run: |
           set -euo pipefail
@@ -412,8 +413,30 @@ jobs:
           echo "Invalidating distribution $DISTRIBUTION"
           aws cloudfront create-invalidation \
             --distribution-id "$DISTRIBUTION" \
-            --paths "/index.html" "/app.js" "/style.css" \
+            --paths "/*" \
             --query "Invalidation.Id" --output text
+
+      # The invalidation is asynchronous, so wait for it: a deploy that
+      # reports success while the edge still serves the old files is the
+      # exact confusion this step exists to prevent.
+      - name: Wait for the CloudFront invalidation
+        run: |
+          set -euo pipefail
+          DISTRIBUTION="$(aws cloudformation describe-stacks \
+            --stack-name "$STACK_NAME" \
+            --query "Stacks[0].Outputs[?OutputKey=='DashboardDistributionId'].OutputValue" \
+            --output text 2>/dev/null || echo "")"
+          if [[ -z "$DISTRIBUTION" || "$DISTRIBUTION" == "None" ]]; then
+            exit 0
+          fi
+          ID="$(aws cloudfront list-invalidations \
+            --distribution-id "$DISTRIBUTION" \
+            --query "InvalidationList.Items[0].Id" --output text)"
+          echo "Waiting for invalidation $ID"
+          aws cloudfront wait invalidation-completed \
+            --distribution-id "$DISTRIBUTION" \
+            --id "$ID"
+          echo "Invalidation $ID completed"
 
       - name: Diagnose CloudFormation failure
         if: failure()

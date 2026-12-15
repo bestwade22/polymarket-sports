@@ -96,23 +96,69 @@ def team_abbreviation(team: Any, game: Optional[dict[str, Any]] = None) -> str:
     return lowered
 
 
+# The same team is spelled differently by each source: the Polymarket slug
+# and the bot's own records use one abbreviation ("gsw", "nyk", "nop"), the
+# ESPN scoreboard another ("GS", "NY", "NO"). Matching on the raw string
+# therefore misses games, and a missed game shows no result even though it
+# is over. Each alias is mapped to one canonical abbreviation, and both
+# sides of a comparison go through it.
+_TEAM_ALIASES = {
+    "gs": "gsw", "gsw": "gsw", "golden state": "gsw",
+    "ny": "nyk", "nyk": "nyk", "new york": "nyk",
+    "no": "nop", "nop": "nop", "new orleans": "nop",
+    "utah": "uta", "uta": "uta",
+    "wsh": "was", "was": "was", "washington": "was",
+    "bkn": "bkn", "brooklyn": "bkn",
+    "phx": "phx", "phoenix": "phx",
+    "sa": "sas", "sas": "sas", "san antonio": "sas",
+    "cha": "cha", "charlotte": "cha",
+    "cle": "cle", "cleveland": "cle",
+    "den": "den", "denver": "den",
+    "por": "por", "portland": "por",
+    "det": "det", "detroit": "det",
+    "phi": "phi", "philadelphia": "phi",
+    "orl": "orl", "orlando": "orl",
+    "chi": "chi", "chicago": "chi",
+    "mia": "mia", "miami": "mia",
+    "mil": "mil", "milwaukee": "mil",
+    "dal": "dal", "dallas": "dal",
+    "mem": "mem", "memphis": "mem",
+    "hou": "hou", "houston": "hou",
+    "atl": "atl", "atlanta": "atl",
+    "min": "min", "minnesota": "min",
+    "lal": "lal", "los angeles lakers": "lal",
+    "lac": "lac", "la clippers": "lac",
+    "tor": "tor", "toronto": "tor",
+    "bos": "bos", "boston": "bos",
+    "sac": "sac", "sacramento": "sac",
+    "okc": "okc", "oklahoma city": "okc",
+    "ind": "ind", "indiana": "ind",
+}
+
+
+def canonical_team(abbr: Any) -> str:
+    """One abbreviation per team, whatever source spelled it."""
+    key = _abbr(abbr)
+    return _TEAM_ALIASES.get(key, key)
+
+
 def team_role(game: dict[str, Any], abbr: str) -> Optional[str]:
     """The side ("away" or "home") a team abbreviation plays on.
 
     The final scores are ordered away-then-home, so the abbreviation has to
     be resolved to a side before it can be compared with the winner.
     """
-    target = _abbr(abbr)
+    target = canonical_team(abbr)
     if not target:
         return None
 
     for role in ("away", "home"):
         entry = (game.get("team_tokens") or {}).get(role) or {}
-        if _abbr(entry.get("abbreviation")) == target:
+        if canonical_team(entry.get("abbreviation")) == target:
             return role
 
     for role, key in (("away", "away_abbr"), ("home", "home_abbr")):
-        if _abbr(game.get(key)) == target:
+        if canonical_team(game.get(key)) == target:
             return role
 
     return None
@@ -131,15 +177,19 @@ def match_result(
     key both sources agree on. The date is *not* part of the match: the
     scoreboard's date and the Polymarket slug's date can differ by a day
     around midnight, and the pair is unique within a slate anyway.
+
+    The abbreviations are canonicalised first: ESPN says "GS", "NY", "NO",
+    "UTAH" where Polymarket says "gsw", "nyk", "nop", "uta", so comparing
+    the raw strings would silently miss those games.
     """
-    away = _abbr(game.get("away_abbr"))
-    home = _abbr(game.get("home_abbr"))
+    away = canonical_team(game.get("away_abbr"))
+    home = canonical_team(game.get("home_abbr"))
     if not away or not home:
         return None
 
     for result in results:
-        result_away = _abbr((result.get("away_team") or {}).get("abbreviation"))
-        result_home = _abbr((result.get("home_team") or {}).get("abbreviation"))
+        result_away = canonical_team((result.get("away_team") or {}).get("abbreviation"))
+        result_home = canonical_team((result.get("home_team") or {}).get("abbreviation"))
         if result_away == away and result_home == home:
             return result
     return None

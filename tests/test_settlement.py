@@ -14,6 +14,7 @@ from src.analysis.settlement import (
     match_result,
     settle_trade,
     team_abbreviation,
+    team_role,
 )
 
 
@@ -76,6 +77,59 @@ def test_match_result_ignores_a_different_matchup():
 
 def test_match_result_without_a_result_is_none():
     assert match_result(_game(), []) is None
+
+
+# The two sources spell the same team differently, and a mismatch means a
+# finished game shows no result at all.
+
+def test_espn_abbreviations_still_match():
+    # ESPN says "GS"/"MEM" for a Warriors @ Grizzlies game the bot stores
+    # as "gsw"/"mem".
+    game = _game(away_abbr="gsw", home_abbr="mem", away_team="Warriors", home_team="Grizzlies")
+    espn = {
+        "away_team": {"abbreviation": "GS"},
+        "home_team": {"abbreviation": "MEM"},
+        "away_score": 129,
+        "home_score": 135,
+        "status": "final",
+    }
+    assert match_result(game, [espn]) is espn
+
+
+def test_utah_and_new_orleans_aliases_match():
+    for poly_away, poly_home, espn_away, espn_home in (
+        ("min", "uta", "MIN", "UTAH"),
+        ("nop", "lal", "NO", "LAL"),
+        ("nyk", "hou", "NY", "HOU"),
+        ("was", "bos", "WSH", "BOS"),
+        ("bkn", "det", "BKN", "DET"),
+    ):
+        game = _game(away_abbr=poly_away, home_abbr=poly_home)
+        espn = {
+            "away_team": {"abbreviation": espn_away},
+            "home_team": {"abbreviation": espn_home},
+            "away_score": 100,
+            "home_score": 90,
+            "status": "final",
+        }
+        assert match_result(game, [espn]) is espn, (poly_away, poly_home)
+
+
+def test_the_alias_does_not_make_a_different_matchup_match():
+    game = _game(away_abbr="gsw", home_abbr="mem")
+    other = {
+        "away_team": {"abbreviation": "GS"},
+        "home_team": {"abbreviation": "LAL"},
+        "away_score": 100,
+        "home_score": 90,
+    }
+    assert match_result(game, [other]) is None
+
+
+def test_team_role_resolves_an_alias_to_its_side():
+    game = _game(away_abbr="min", home_abbr="uta")
+    assert team_role(game, "UTAH") == "home"
+    assert team_role(game, "MIN") == "away"
 
 
 # --- team abbreviation ------------------------------------------------------

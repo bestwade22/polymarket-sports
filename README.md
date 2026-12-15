@@ -131,17 +131,17 @@ settled against the final score and shown as WIN or LOSS with the profit or
 loss (a winning token pays 1.00 a share, a losing one 0.00 - or the recovery
 sell price when that order actually filled).
 
-The games table shows the selected day plus the days before it, and scrolling
-to the bottom loads older slates, so a whole season can be read on one page.
-The periodic refresh updates prices in place; it never discards the older
-days loaded by scrolling.
+The games table is not scoped to one day: it loads today's slate and the days
+before it, and scrolling to the bottom loads older slates, so a whole season
+can be read on one page. The periodic refresh updates prices in place; it
+never discards the older days loaded by scrolling.
 
 The table is filtered with one dropdown per field, in its own **Filters**
 section:
 
 | Filter | Options |
 |--------|---------|
-| Date | Every loaded ET date |
+| Date from / Date to | Every loaded ET date (a range; either end can be open) |
 | Status | `armed`, `triggered`, `traded`, ... (from the loaded games) |
 | Threshold | Price ranges, 0.1 wide (`0.3-0.4`, `0.4-0.5`, ...) |
 | Lowest | Price ranges of the lowest bid seen |
@@ -150,9 +150,12 @@ section:
 The options are rebuilt from the loaded data, so each dropdown only offers
 values that exist. **Clear** resets every filter.
 
+The summary figures under the top bar describe the games **currently shown**:
+with a filter applied they count only the matching games, not the whole slate.
+
 All times are rendered in **Hong Kong time**, because the bot runs out of
-`ap-east-1` and is read from Hong Kong. The date picker selects an **ET**
-date - that is how the bot keys its data.
+`ap-east-1` and is read from Hong Kong. The dates are **ET** dates - that is
+how the bot keys its data.
 
 The lowest bid is tracked in memory by the listener and flushed to
 DynamoDB on a timer, so it survives the listener stopping.

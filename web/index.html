@@ -13,21 +13,6 @@
       <h1>NBA Polymarket Bot</h1>
     </div>
     <div class="controls">
-      <div class="date-picker">
-        <button type="button" id="date-prev" class="cal-btn" aria-label="Previous day">&#8249;</button>
-        <input type="date" id="date-input" aria-label="Slate date (HKT)">
-        <button type="button" id="date-next" class="cal-btn" aria-label="Next day">&#8250;</button>
-        <button type="button" id="date-today" class="cal-btn wide">Today</button>
-        <span class="date-hint" id="date-hint">HKT</span>
-        <div class="calendar" id="calendar" hidden>
-          <div class="cal-header">
-            <button type="button" id="cal-prev" class="cal-btn" aria-label="Previous month">&#8249;</button>
-            <span class="cal-title" id="cal-title"></span>
-            <button type="button" id="cal-next" class="cal-btn" aria-label="Next month">&#8250;</button>
-          </div>
-          <div class="cal-grid" id="cal-grid"></div>
-        </div>
-      </div>
       <label class="checkbox"><input type="checkbox" id="live-toggle"> Live prices</label>
       <button id="refresh-btn">Refresh</button>
     </div>
@@ -53,7 +38,8 @@
         <button type="button" id="filter-clear" class="cal-btn wide">Clear</button>
       </h2>
       <div class="filters" aria-label="Filters">
-        <label class="filter-field"><span>Date</span><select id="filter-date"></select></label>
+        <label class="filter-field"><span>Date from</span><select id="filter-date-from"></select></label>
+        <label class="filter-field"><span>Date to</span><select id="filter-date-to"></select></label>
         <label class="filter-field"><span>Status</span><select id="filter-status"></select></label>
         <label class="filter-field"><span>Threshold</span><select id="filter-threshold"></select></label>
         <label class="filter-field"><span>Lowest</span><select id="filter-lowest"></select></label>
