@@ -568,7 +568,7 @@ Resources:
             # own, tight interval - a price that falls 50% is worth
             # catching within seconds, not minutes.
             - {Name: PRICE_POLL_INTERVAL_SECONDS, Value: "15"}
-            - {Name: SCORE_REFRESH_INTERVAL_SECONDS, Value: "60"}
+            - {Name: SCORE_REFRESH_INTERVAL_SECONDS, Value: "120"}
           LogConfiguration:
             LogDriver: awslogs
             Options:

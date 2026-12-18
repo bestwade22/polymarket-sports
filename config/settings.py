@@ -316,7 +316,7 @@ class Settings:
     # period only changes every few minutes, so it does not need the same
     # cadence as the price poll - and every poll used to cost an API Ninjas
     # call. Five minutes is still far finer than the period actually moves.
-    score_refresh_interval_seconds: int = _env_int("SCORE_REFRESH_INTERVAL_SECONDS", 300)
+    score_refresh_interval_seconds: int = _env_int("SCORE_REFRESH_INTERVAL_SECONDS", 120)
 
 
 settings = Settings()
