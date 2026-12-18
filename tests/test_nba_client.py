@@ -125,30 +125,46 @@ def test_espn_fills_in_a_missing_period_for_a_live_game():
     assert scores["401909994"]["clock"] == "4:12"
 
 
-def test_a_game_with_a_period_does_not_ask_espn():
+def test_espn_is_the_primary_score_source():
+    # The scoreboard poll is the biggest API Ninjas consumer, so ESPN is
+    # asked first - and API Ninjas is not called for a game ESPN already
+    # reported.
     client = NbaClient(api_key="test")
-    client.fetch_games = lambda league="nba": _ninjas_games(2)  # type: ignore[assignment]
+    client.fetch_espn_scores = lambda league="nba": {  # type: ignore[assignment]
+        "401909994": {"period": 2, "clock": "3:00"}
+    }
 
     def _should_not_run(league="nba"):
-        raise AssertionError("ESPN should not be consulted")
+        raise AssertionError("API Ninjas should not be consulted")
 
-    client.fetch_espn_scores = _should_not_run  # type: ignore[assignment]
+    client.fetch_games = _should_not_run  # type: ignore[assignment]
 
     scores = client.fetch_live_score("nba")
 
     assert scores["401909994"]["period"] == 2
 
 
-def test_espn_does_not_overwrite_a_period_that_is_already_known():
+def test_api_ninjas_fills_in_a_game_espn_did_not_report():
     client = NbaClient(api_key="test")
+    client.fetch_espn_scores = lambda league="nba": {}  # type: ignore[assignment]
     client.fetch_games = lambda league="nba": _ninjas_games(2)  # type: ignore[assignment]
+
+    scores = client.fetch_live_score("nba")
+
+    assert scores["401909994"]["period"] == 2
+    assert scores["401909994"]["source"] == "api_ninjas"
+
+
+def test_api_ninjas_does_not_overwrite_an_espn_score():
+    client = NbaClient(api_key="test")
     client.fetch_espn_scores = lambda league="nba": {  # type: ignore[assignment]
         "401909994": {"period": 4, "clock": "1:00"}
     }
+    client.fetch_games = lambda league="nba": _ninjas_games(2)  # type: ignore[assignment]
 
     scores = client.fetch_live_score("nba")
 
-    assert scores["401909994"]["period"] == 2
+    assert scores["401909994"]["period"] == 4
 
 
 def test_espn_is_still_used_when_no_game_is_live_at_all():

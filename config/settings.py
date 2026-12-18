@@ -314,8 +314,9 @@ class Settings:
     price_poll_interval_seconds: int = _env_int("PRICE_POLL_INTERVAL_SECONDS", 15)
     # How often the REST scoreboard is polled for the live period. The
     # period only changes every few minutes, so it does not need the same
-    # cadence as the price poll.
-    score_refresh_interval_seconds: int = _env_int("SCORE_REFRESH_INTERVAL_SECONDS", 60)
+    # cadence as the price poll - and every poll used to cost an API Ninjas
+    # call. Five minutes is still far finer than the period actually moves.
+    score_refresh_interval_seconds: int = _env_int("SCORE_REFRESH_INTERVAL_SECONDS", 300)
 
 
 settings = Settings()

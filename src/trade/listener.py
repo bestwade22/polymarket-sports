@@ -339,7 +339,9 @@ class Listener:
         Returns the token ids that are now subscribed.
         """
         self.load_games(target_date)
-        await asyncio.to_thread(self.refresh_scores)
+        # Throttled: a reconnect or a subscription change must not add a
+        # scoreboard call on top of the price loop's own cadence.
+        await self.refresh_scores_throttled()
         tokens = self.token_ids()
         for token_id in tokens:
             try:

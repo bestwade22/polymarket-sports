@@ -22,16 +22,13 @@ from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
 from src.api.gamma_sports import event_et_date, event_start_utc, event_teams
+from src.analysis.settlement import canonical_team
 
 logger = logging.getLogger(__name__)
 
 ET_TZ = ZoneInfo("America/New_York")
 # How far apart the two sources' dates may be and still be considered a match.
 DATE_TOLERANCE_DAYS = 1
-
-
-def _abbr(value: Any) -> str:
-    return str(value or "").strip().lower()
 
 
 def _utc(value: Any) -> Optional[datetime]:
@@ -72,8 +69,8 @@ def game_start_utc(game: dict[str, Any]) -> Optional[datetime]:
 def event_abbr_pair(event: dict[str, Any]) -> Optional[tuple[str, str]]:
     """``(away_abbr, home_abbr)`` for a Polymarket event."""
     teams = event_teams(event)
-    away = _abbr((teams.get("away") or {}).get("abbreviation"))
-    home = _abbr((teams.get("home") or {}).get("abbreviation"))
+    away = canonical_team((teams.get("away") or {}).get("abbreviation"))
+    home = canonical_team((teams.get("home") or {}).get("abbreviation"))
     if not away or not home:
         return None
     return away, home
@@ -81,8 +78,8 @@ def event_abbr_pair(event: dict[str, Any]) -> Optional[tuple[str, str]]:
 
 def game_abbr_pair(game: dict[str, Any]) -> Optional[tuple[str, str]]:
     """``(away_abbr, home_abbr)`` for a schedule game."""
-    away = _abbr((game.get("away_team") or {}).get("abbreviation"))
-    home = _abbr((game.get("home_team") or {}).get("abbreviation"))
+    away = canonical_team((game.get("away_team") or {}).get("abbreviation"))
+    home = canonical_team((game.get("home_team") or {}).get("abbreviation"))
     if not away or not home:
         return None
     return away, home

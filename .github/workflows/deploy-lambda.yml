@@ -393,6 +393,17 @@ jobs:
             exit 0
           fi
           aws s3 sync web/ "s3://${BUCKET}/" --delete --exclude ".*"
+          # The files are small and change on every deploy, so they are
+          # stored with no-cache: the browser revalidates them against S3
+          # instead of running an old app.js against a new index.html.
+          # CloudFront still caches at the edge (the invalidation below
+          # clears that), so this costs the viewer nothing.
+          aws s3 cp web/index.html "s3://${BUCKET}/index.html" \
+            --cache-control "no-cache, must-revalidate" --content-type "text/html"
+          aws s3 cp web/app.js "s3://${BUCKET}/app.js" \
+            --cache-control "no-cache, must-revalidate" --content-type "application/javascript"
+          aws s3 cp web/style.css "s3://${BUCKET}/style.css" \
+            --cache-control "no-cache, must-revalidate" --content-type "text/css"
 
       # CloudFront caches the static files at the edge, so a new upload in
       # S3 is not visible until the cached copies expire. Invalidate the

@@ -109,6 +109,7 @@ class NbaClient:
         params: dict[str, Any] = {"league": league}
         if target_date is not None:
             params["date"] = target_date.isoformat()
+        payload: Any = None
         try:
             resp = self.session.get(
                 f"{self.base_url}/basketballgames",
@@ -118,21 +119,37 @@ class NbaClient:
             )
             resp.raise_for_status()
             payload = resp.json()
-        except (requests.RequestException, ValueError) as exc:
+        except requests.RequestException as exc:
             logger.warning("API Ninjas games fetch failed: %s", exc)
-            return []
+        except ValueError as exc:
+            logger.warning("API Ninjas games response was not JSON: %s", exc)
 
-        if not isinstance(payload, list):
+        if payload is not None and not isinstance(payload, list):
             logger.warning("API Ninjas games returned %s, expected a list", type(payload))
-            return []
+            payload = None
 
-        games = [self._normalise_game(g) for g in payload if isinstance(g, dict)]
+        games = [
+            self._normalise_game(g) for g in (payload or []) if isinstance(g, dict)
+        ]
         games.sort(key=lambda g: g.get("start_time") or "")
         logger.info(
             "API Ninjas returned %d NBA games%s",
             len(games),
             f" for {target_date.isoformat()}" if target_date is not None else "",
         )
+        # An empty answer is not proof there are no games: the API also
+        # returns nothing when its quota is exhausted (a 400 with an error
+        # body) or the date is rejected. ESPN is asked instead, so a
+        # quota outage does not silently zero the whole day.
+        if not games and target_date is not None:
+            espn = self.fetch_espn_schedule(league, target_date)
+            if espn:
+                logger.warning(
+                    "API Ninjas returned no games for %s; using %d from ESPN",
+                    target_date.isoformat(),
+                    len(espn),
+                )
+                return espn
         return games
 
     def fetch_todays_games(self, league: str = "nba") -> list[dict[str, Any]]:
@@ -224,45 +241,34 @@ class NbaClient:
     def fetch_live_score(self, league: str = "nba") -> dict[str, dict[str, Any]]:
         """Live score for every in-progress game, keyed by game id.
 
-        The ESPN scoreboard is a per-game fallback: whenever API Ninjas
-        reports a live game with no period, ESPN is consulted for that
-        game's period and clock. Falling back per-slate instead (only
-        when *no* game is live) meant a single API Ninjas game with
-        ``period=None`` left every game without a period, and the
-        halftime cutoff had no signal to work with.
+        ESPN is the primary source here, not API Ninjas: the score only
+        drives the display and the halftime cutoff, and this call is made
+        on a tight loop, so it was the largest consumer of the API Ninjas
+        quota by far. The public ESPN scoreboard serves the same data for
+        free. API Ninjas is folded in only for the games ESPN is missing.
         """
-        scores: dict[str, dict[str, Any]] = {}
-        for game in self.fetch_games(league):
-            if game.get("status") not in ("in_progress", "live", "halftime"):
-                continue
-            scores[str(game.get("game_id"))] = {
-                "home_score": game.get("home_score"),
-                "away_score": game.get("away_score"),
-                "period": game.get("period"),
-                "clock": game.get("clock"),
-                "status": game.get("status"),
-                "source": "api_ninjas",
-            }
+        scores = self.fetch_espn_scores(league)
 
-        # Fill the gaps from ESPN, per game. Only the games that are
-        # actually missing a period are worth a second look.
-        missing = [
-            game_id for game_id, score in scores.items() if not score.get("period")
-        ]
-        if missing:
-            espn = self.fetch_espn_scores(league)
-            for game_id in missing:
-                fallback = espn.get(game_id)
-                if not fallback:
+        # API Ninjas fills in the games ESPN did not report, if any.
+        try:
+            for game in self.fetch_games(league):
+                game_id = str(game.get("game_id"))
+                if game_id in scores:
                     continue
-                score = scores[game_id]
-                score["period"] = fallback.get("period")
-                score["clock"] = score.get("clock") or fallback.get("clock")
-                score["source"] = "api_ninjas+espn"
+                if game.get("status") not in ("in_progress", "live", "halftime"):
+                    continue
+                scores[game_id] = {
+                    "home_score": game.get("home_score"),
+                    "away_score": game.get("away_score"),
+                    "period": game.get("period"),
+                    "clock": game.get("clock"),
+                    "status": game.get("status"),
+                    "source": "api_ninjas",
+                }
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("listener: API Ninjas score fill-in failed: %s", exc)
 
-        if scores:
-            return scores
-        return self.fetch_espn_scores(league)
+        return scores
 
     def fetch_espn_scores(self, league: str = "nba") -> dict[str, dict[str, Any]]:
         """Live scores from the public ESPN scoreboard API."""
@@ -349,6 +355,34 @@ class NbaClient:
         lists, so the date is only a hint: the results are filtered by the
         final status, and the caller matches them by team pair.
         """
+        events = self._espn_events(league, target_date)
+        return [g for g in events if g.get("finished")]
+
+    def fetch_espn_schedule(
+        self,
+        league: str = "nba",
+        target_date: Optional[date] = None,
+    ) -> list[dict[str, Any]]:
+        """Every game of a slate from ESPN, finished or not.
+
+        This is the schedule fallback: when API Ninjas is unavailable (its
+        monthly quota, for one) the day's games still have to be known, or
+        no listener window is written and nothing is armed.
+        """
+        events = self._espn_events(league, target_date)
+        # ``date`` is what the matcher and the daily batch read; ESPN's
+        # event date is the local one, which is the ET slate date.
+        for game in events:
+            game["date"] = target_date.isoformat() if target_date else None
+            game.pop("finished", None)
+        return events
+
+    def _espn_events(
+        self,
+        league: str = "nba",
+        target_date: Optional[date] = None,
+    ) -> list[dict[str, Any]]:
+        """The ESPN scoreboard's events, normalised like API Ninjas games."""
         url = ESPN_SCOREBOARD_URL
         if target_date is not None:
             url = f"{url}?dates={target_date.strftime('%Y%m%d')}"
@@ -361,6 +395,10 @@ class NbaClient:
             logger.warning("ESPN scoreboard fetch failed: %s", exc)
             return []
 
+        if not isinstance(payload, dict):
+            logger.warning("ESPN scoreboard returned %s, expected an object", type(payload))
+            return []
+
         out: list[dict[str, Any]] = []
         for event in payload.get("events") or []:
             if not isinstance(event, dict):
@@ -368,19 +406,21 @@ class NbaClient:
             competition = (event.get("competitions") or [{}])[0]
             status = competition.get("status") or {}
             status_type = status.get("type") or {}
-            if not status_type.get("completed"):
-                continue
+            completed = bool(status_type.get("completed"))
 
             competitors = competition.get("competitors") or event.get("competitors") or []
             home = next((c for c in competitors if c.get("homeAway") == "home"), None)
             away = next((c for c in competitors if c.get("homeAway") == "away"), None)
             start = _iso_to_utc(competition.get("date") or event.get("date"))
 
+            home_score = (home or {}).get("score")
+            away_score = (away or {}).get("score")
+
             out.append(
                 {
                     "game_id": str(event.get("id") or competition.get("id") or ""),
                     "league": league,
-                    "status": "final",
+                    "status": "final" if completed else (status_type.get("state") or "scheduled"),
                     "status_detail": status_type.get("detail"),
                     "period": (status.get("period") or {}).get("number")
                     if isinstance(status.get("period"), dict)
@@ -400,11 +440,13 @@ class NbaClient:
                         ).strip().lower(),
                         "team_id": "",
                     },
-                    "home_score": (home or {}).get("score"),
-                    "away_score": (away or {}).get("score"),
+                    "home_score": home_score,
+                    "away_score": away_score,
                     "start_time": start.isoformat() if start else None,
                     "start_ts": int(start.timestamp()) if start else None,
                     "source": "espn",
+                    # Kept for the finals filter, dropped by the schedule.
+                    "finished": completed,
                 }
             )
         return out
