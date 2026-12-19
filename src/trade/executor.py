@@ -28,8 +28,9 @@ MAX_ORDER_PRICE = Decimal("0.999")
 
 SIGNER_API_KEY_MISMATCH = (
     "Order signer address does not match the CLOB API key address. "
-    "SIGNATURE_TYPE=3 (deposit wallet) is not supported by py-clob-client-v2 yet — "
-    "the SDK binds API keys to your EOA but signs orders with DEPOSIT_WALLET_ADDRESS. "
+    "For SIGNATURE_TYPE=3 (POLY_1271 / deposit wallet) the order is signed by "
+    "DEPOSIT_WALLET_ADDRESS while the API key is derived from the EOA, so the "
+    "two differ by design for that type and it is not enabled here. "
     "If you use a Polymarket email/Magic wallet, set SIGNATURE_TYPE=1 and "
     "DEPOSIT_WALLET_ADDRESS to your Polymarket proxy wallet (profile address). "
     "If you trade from MetaMask directly, use SIGNATURE_TYPE=0 and leave "
@@ -104,9 +105,20 @@ class TradeExecutor:
         version, ClobClient, _, _, _, _, _, sig_map = _import_clob()
 
         if version == "v2":
-            signature_type = (
-                sig_map.get(settings.signature_type, sig_map[1]) if sig_map else None
-            )
+            # An unknown SIGNATURE_TYPE must fail loudly: silently falling
+            # back to 1 signs the order as a proxy wallet, which the CLOB
+            # rejects with "invalid POLY_PROXY signature" when the wallet
+            # is actually a deposit wallet (type 3).
+            if sig_map is None:
+                signature_type = None
+            else:
+                try:
+                    signature_type = sig_map[settings.signature_type]
+                except KeyError:
+                    raise ValueError(
+                        f"Unsupported SIGNATURE_TYPE={settings.signature_type}; "
+                        f"expected one of {sorted(sig_map)}"
+                    ) from None
             kwargs = {
                 "host": CLOB_HOST,
                 "chain_id": CHAIN_ID,
@@ -135,14 +147,30 @@ class TradeExecutor:
         return self._client
 
     def _validate_signer_api_key_alignment(self) -> None:
-        """Fail fast when POLY_1271 would mismatch API key address (SDK issue #70)."""
+        """Check the order signer against the CLOB API key address.
+
+        For POLY_1271 (deposit wallet) the order is signed by the funder
+        while the API key is derived from the EOA, so the two addresses
+        differ by design: warn instead of refusing. For every other type
+        they must match, and a mismatch means the wallet/type pair is
+        wrong - fail fast rather than let the CLOB reject the order.
+        """
         client = self._client
         if client is None or client.signer is None:
             return
         order_signer = client.builder._v2_order_signer()
         api_signer = client.signer.address()
-        if order_signer.lower() != api_signer.lower():
-            raise ValueError(SIGNER_API_KEY_MISMATCH)
+        if order_signer.lower() == api_signer.lower():
+            return
+        if settings.signature_type == 3:
+            logger.warning(
+                "POLY_1271: order signer %s (deposit wallet) differs from API key signer %s; "
+                "this is expected for type 3",
+                order_signer,
+                api_signer,
+            )
+            return
+        raise ValueError(SIGNER_API_KEY_MISMATCH)
 
     def place_order(
         self,

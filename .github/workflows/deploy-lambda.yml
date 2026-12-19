@@ -238,6 +238,10 @@ jobs:
           # Set a repository variable named DRY_RUN to switch modes
           # without editing this workflow.
           DRY_RUN: ${{ vars.DRY_RUN || 'false' }}
+          # CLOB signature type of DEPOSIT_WALLET_ADDRESS (0 = EOA,
+          # 1 = Polymarket proxy, 2 = Gnosis Safe, 3 = POLY_1271 deposit
+          # wallet). Defaults to 1, the classic proxy wallet.
+          SIGNATURE_TYPE: ${{ vars.SIGNATURE_TYPE || '1' }}
         run: |
           set -euo pipefail
 
@@ -258,6 +262,7 @@ jobs:
             # has no "arn:" prefix.
             "EcrRepositoryName=${ECR_REPOSITORY}"
             "DryRun=${DRY_RUN}"
+            "SignatureType=${SIGNATURE_TYPE}"
           )
 
           # Name -> value pairs for the optional parameters.

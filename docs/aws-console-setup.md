@@ -233,7 +233,8 @@ The secret must contain these keys:
 }
 ```
 
-`SIGNATURE_TYPE` is optional (defaults to `1`), and `DRY_RUN` is optional
+`SIGNATURE_TYPE` is optional (defaults to `1`; use `3` for a POLY_1271
+deposit wallet), and `DRY_RUN` is optional
 (the deploy passes `false` unless you change it). Extra keys — such as the
 `GITHUB_PAT` in the `polymarket-trader` secret — are ignored.
 

@@ -34,10 +34,16 @@ Parameters:
   DepositWalletAddress:
     Type: String
     Default: ""
-    Description: Polymarket proxy wallet address (signature type 1).
+    Description: Polymarket wallet address (profile address) that holds funds.
   SignatureType:
     Type: String
     Default: "1"
+    AllowedValues: ["0", "1", "2", "3"]
+    Description: >-
+      CLOB signature type for the wallet. 0 = EOA, 1 = Polymarket proxy
+      (email/Magic), 2 = Gnosis Safe, 3 = POLY_1271 deposit wallet.
+      The deployed value comes from the SIGNATURE_TYPE repository
+      variable; this default only applies when the stack is deployed by hand.
   ApiNinjasKey:
     Type: String
     NoEcho: true
@@ -329,6 +335,11 @@ Resources:
           DRY_RUN: !Ref DryRun
           SHARE_COUNT: !Ref ShareCount
           PRICE_DROP_RATIO: !Ref PriceDropRatio
+          # The CLOB signature type of DEPOSIT_WALLET_ADDRESS. It is set
+          # here as well as in the secret because an explicit environment
+          # variable wins over the secret value, and the secret may be a
+          # shared one that still carries the old type.
+          SIGNATURE_TYPE: !Ref SignatureType
       Events:
         TradeQueue:
           Type: SQS
