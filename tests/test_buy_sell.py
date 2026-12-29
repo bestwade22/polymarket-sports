@@ -85,6 +85,12 @@ class FakeChecker:
     def game_has_position(self, token_ids: list[str]):
         return self.position, []
 
+    def get_balance(self, token_id: str):
+        return None
+
+    def invalidate(self, token_id: str) -> None:
+        pass
+
 
 def _game(**overrides: Any) -> dict[str, Any]:
     game = {
@@ -237,6 +243,74 @@ def test_unfilled_buy_records_no_sell():
     result = worker.execute_trigger(_trigger_message())
     assert result["status"] == "buy_unfilled"
     assert not exec_.sells
+
+
+class SequentialBalanceChecker:
+    """Simulates a balance that is credited one poll after the fill."""
+
+    def __init__(self, balances: list[Optional[float]]):
+        self.balances = list(balances)
+        self.invalidations = 0
+
+    def game_has_open_buy_order(self, token_ids: list[str]):
+        return False, []
+
+    def token_has_open_sell_order(self, token_id: str):
+        return False, []
+
+    def game_has_position(self, token_ids: list[str]):
+        return False, []
+
+    def get_balance(self, token_id: str):
+        return self.balances.pop(0) if len(self.balances) > 1 else self.balances[0]
+
+    def invalidate(self, token_id: str) -> None:
+        self.invalidations += 1
+
+
+def test_live_buy_waits_for_settlement_before_recovery_sell(monkeypatch):
+    monkeypatch.setattr("src.trade.buy_sell.SETTLEMENT_POLL_INTERVAL", 0.0)
+    executor = FakeExecutor(
+        buy_result={
+            "dry_run": False,
+            "status": "matched",
+            "order_id": "order-1",
+            "price": 0.31,
+        }
+    )
+    executor.orders["order-1"] = {"status": "MATCHED", "size_matched": "5"}
+    checker = SequentialBalanceChecker([0.0, 0.0, 5.0])
+    worker, store, exec_ = _worker(executor=executor, checker=checker)
+    worker.dry_run = False
+    worker._position_checker = checker
+
+    result = worker.execute_trigger(_trigger_message())
+    assert result["status"] == "filled"
+    assert checker.invalidations == 2
+    assert len(exec_.sells) == 1
+    assert exec_.sells[0]["size"] == 5
+
+
+def test_live_buy_without_settlement_records_unsettled(monkeypatch):
+    monkeypatch.setattr("src.trade.buy_sell.SETTLEMENT_POLL_SECONDS", 0.0)
+    executor = FakeExecutor(
+        buy_result={
+            "dry_run": False,
+            "status": "matched",
+            "order_id": "order-1",
+            "price": 0.31,
+        }
+    )
+    executor.orders["order-1"] = {"status": "MATCHED", "size_matched": "5"}
+    checker = SequentialBalanceChecker([0.0])
+    worker, store, exec_ = _worker(executor=executor, checker=checker)
+    worker._position_checker = checker
+
+    result = worker.execute_trigger(_trigger_message())
+    assert result["status"] == "buy_unsettled"
+    assert result["reason"] == "buy_not_settled"
+    assert not exec_.sells
+    assert len(store.trades) == 1
 
 
 def test_late_fill_places_the_recovery_sell():

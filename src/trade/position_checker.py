@@ -70,6 +70,10 @@ class LivePositionChecker:
             self._balance_cache[token_id] = None
             return None
 
+    def invalidate(self, token_id: str) -> None:
+        """Clear the cached balance for a token so the next check is live."""
+        self._balance_cache.pop(token_id, None)
+
     def has_position(
         self, token_id: str, min_shares: float = MIN_POSITION_SHARES
     ) -> tuple[bool, Optional[float]]:

@@ -12,10 +12,12 @@ The trade worker consumes SQS messages produced by the listener:
     4. refresh the live book, buy at the **best ask** for ``SHARE_COUNT``
        shares with a ``GTD`` order expiring in ``BUY_ORDER_EXPIRY_MINUTES``;
     5. poll the order until it fills or times out (~30 s);
-    6. on fill, place a ``GTC`` sell for the filled shares at the original
+    6. wait for the fill to settle on the CLOB (the conditional-token balance
+       is credited asynchronously after ``POST /order`` reports ``matched``);
+    7. on fill, place a ``GTC`` sell for the filled shares at the original
        pre-game price - the recovery order. It has no expiry, so it survives
        until the market resolves;
-    7. write the trade and log records to DynamoDB.
+    8. write the trade and log records to DynamoDB.
 
 ``fill``
     The late-fill path: a fill arrived on the user socket after the worker
@@ -40,6 +42,12 @@ logger = logging.getLogger(__name__)
 # How long to wait for the buy order to fill.
 FILL_POLL_SECONDS = 30
 FILL_POLL_INTERVAL = 2.0
+
+# How long to wait for a matched fill to settle on the CLOB before the
+# recovery sell can use the shares. The /balance-allowance endpoint can
+# briefly report 0 right after POST /order returns "matched".
+SETTLEMENT_POLL_SECONDS = 30
+SETTLEMENT_POLL_INTERVAL = 1.0
 
 # Order statuses that mean the order is done.
 TERMINAL_STATUSES = {"MATCHED", "FILLED", "CANCELED", "CANCELLED", "EXPIRED", "REJECTED"}
@@ -233,6 +241,18 @@ class TradeWorker:
             logger.warning("trade-worker: buy order for %s did not fill", slug)
             return base
 
+        settled = self._await_settlement(token_id, filled_size, buy.get("dry_run"))
+        if not settled:
+            base["reason"] = "buy_not_settled"
+            base["status"] = "buy_unsettled"
+            base["filled_size"] = filled_size
+            self._record_trade(slug, base, game)
+            self._log(slug, "buy did not settle", base)
+            logger.warning(
+                "trade-worker: buy fill for %s did not settle; skipping recovery sell", slug
+            )
+            return base
+
         # --- recovery sell ------------------------------------------------
         sell = self.executor.sell_team(
             token_id=token_id,
@@ -305,6 +325,28 @@ class TradeWorker:
                     return 0.0
             time.sleep(FILL_POLL_INTERVAL)
         return 0.0
+
+    def _await_settlement(
+        self, token_id: str, required_size: float, dry_run: Any = False
+    ) -> bool:
+        """Wait until the CLOB credits the bought shares before selling them.
+
+        ``POST /order`` can report ``matched`` before the conditional-token
+        balance is updated, so the immediate recovery sell would be rejected
+        as ``not enough balance / allowance: balance: 0``. Poll the live
+        balance until it covers ``required_size`` or the wait times out.
+        """
+        if dry_run:
+            return True
+
+        deadline = time.time() + SETTLEMENT_POLL_SECONDS
+        while time.time() < deadline:
+            balance = self.position_checker.get_balance(token_id)
+            if balance is not None and balance + 1e-6 >= required_size:
+                return True
+            self.position_checker.invalidate(token_id)
+            time.sleep(SETTLEMENT_POLL_INTERVAL)
+        return False
 
     # --- late fills --------------------------------------------------------
 

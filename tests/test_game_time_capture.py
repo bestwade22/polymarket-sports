@@ -108,6 +108,12 @@ class FakeChecker:
     def game_has_position(self, token_ids: list[str]):
         return False, []
 
+    def get_balance(self, token_id: str):
+        return None
+
+    def invalidate(self, token_id: str) -> None:
+        pass
+
 
 def _game(**overrides: Any) -> dict[str, Any]:
     game = {
