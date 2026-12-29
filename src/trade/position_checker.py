@@ -9,7 +9,7 @@ import logging
 from typing import Any, Optional
 
 from config.settings import settings
-from src.trade.executor import TradeExecutor, _import_clob
+from src.trade.executor import TradeExecutor
 from src.utils.market_parser import parse_float
 
 logger = logging.getLogger(__name__)
@@ -43,32 +43,28 @@ class LivePositionChecker:
         if token_id in self._balance_cache:
             return self._balance_cache[token_id]
         try:
-            version, _, _, _, _, _, _, _ = _import_clob()
+            from polymarket._internal.protocol import is_v2_position_id
+
             client = self.executor._get_client()
-            if version == "v2":
-                from py_clob_client_v2 import AssetType, BalanceAllowanceParams
-
-                params = BalanceAllowanceParams(
-                    asset_type=AssetType.CONDITIONAL,
-                    token_id=str(token_id),
-                )
-            else:
-                from py_clob_client.clob_types import AssetType, BalanceAllowanceParams
-
-                params = BalanceAllowanceParams(
-                    asset_type=AssetType.CONDITIONAL,
-                    token_id=str(token_id),
-                )
-            response = client.get_balance_allowance(params)
+            asset_type = "CONDITIONAL-V2" if is_v2_position_id(str(token_id)) else "CONDITIONAL"
+            balance = client.get_balance_allowance(
+                asset_type=asset_type,
+                token_id=str(token_id),
+            )
+            response = (
+                balance.model_dump(mode="json")
+                if hasattr(balance, "model_dump")
+                else balance
+            )
             if not isinstance(response, dict):
                 logger.warning(
                     "Unexpected balance response for token %s: %r", token_id, response
                 )
                 self._balance_cache[token_id] = None
                 return None
-            balance = parse_conditional_balance(response)
-            self._balance_cache[token_id] = balance
-            return balance
+            shares = parse_conditional_balance(response)
+            self._balance_cache[token_id] = shares
+            return shares
         except Exception as exc:
             logger.warning("Live position check failed for token %s: %s", token_id, exc)
             self._balance_cache[token_id] = None

@@ -4,4 +4,6 @@ python-dotenv>=1.0.0
 apscheduler>=3.10.0
 websockets>=12.0
 # Live trading requires Python >=3.9.10 (3.12+ recommended):
-py-clob-client-v2>=1.0.0
+# Official SDK: classifies the wallet on-chain and signs the correct EIP-712
+# order payload (the legacy py-clob-client-v2 produces rejected signatures).
+polymarket-client==0.24.0

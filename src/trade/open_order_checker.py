@@ -9,7 +9,7 @@ import logging
 from typing import Any, Optional
 
 from config.settings import settings
-from src.trade.executor import TradeExecutor, _import_clob
+from src.trade.executor import TradeExecutor
 
 logger = logging.getLogger(__name__)
 
@@ -43,13 +43,12 @@ class LiveOpenOrderChecker:
             self._orders = []
             return self._orders
         try:
-            version, _, _, _, _, _, _, _ = _import_clob()
             client = self.executor._get_client()
-            if version == "v2":
-                orders = client.get_open_orders()
-            else:
-                orders = client.get_orders()  # type: ignore[attr-defined]
-            self._orders = orders if isinstance(orders, list) else []
+            page = client.list_open_orders().first_page()
+            self._orders = [
+                order.model_dump(mode="json") if hasattr(order, "model_dump") else dict(order)
+                for order in page.items
+            ]
         except Exception as exc:
             logger.warning("Failed to fetch open orders: %s", exc)
             self._orders = []

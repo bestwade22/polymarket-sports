@@ -1,88 +1,123 @@
-"""Tests for the CLOB client setup in TradeExecutor.
+"""Tests for the CLOB order executor.
 
-The signature type is the piece that decides how an order is signed, so a
-wrong value is the difference between a working order and a CLOB rejection
-("invalid POLY_PROXY signature", "invalid signature"). These tests pin the
-two failure modes that were fixed:
+The official ``polymarket-client`` SDK classifies the wallet on-chain and
+signs the correct EIP-712 payload for it. The legacy ``py-clob-client-v2``
+failed for this account in two ways:
 
-* an unknown SIGNATURE_TYPE must fail loudly instead of silently signing
-  as type 1;
-* POLY_1271 (deposit wallet) must not be refused by the signer check, since
-  its order signer is the funder, not the EOA.
+* with SIGNATURE_TYPE=1 it signed with the wrong domain, producing
+  ``invalid POLY_PROXY signature``;
+* with SIGNATURE_TYPE=3 it set the order signer to the funder while the
+  API key belongs to the EOA, producing ``the order signer address has to be
+  the address of the API KEY``.
 """
 
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from src.trade import executor as executor_module
 
 
-class FakeBuilder:
-    def __init__(self, order_signer: str):
-        self._order_signer = order_signer
-
-    def _v2_order_signer(self) -> str:
-        return self._order_signer
-
-
-class FakeClient:
-    def __init__(self, api_signer: str, order_signer: str):
-        self.signer = SimpleNamespace(address=lambda: api_signer)
-        self.builder = FakeBuilder(order_signer)
-
-
 def _executor():
     return executor_module.TradeExecutor(dry_run=False)
 
 
-def _patch_client(sig_map: dict, api_signer: str, order_signer: str):
-    """Patch the SDK import and the client constructor used by _get_client."""
-    fake_client = FakeClient(api_signer, order_signer)
-
-    class FakeClobClient:
-        def __init__(self, **kwargs):
-            self.kwargs = kwargs
-            self.signer = fake_client.signer
-            self.builder = fake_client.builder
-
-        def create_or_derive_api_key(self):
-            return object()
-
-    def fake_import():
-        return "v2", FakeClobClient, None, None, None, None, None, sig_map
-
-    return patch.object(executor_module, "_import_clob", fake_import), patch.object(
-        executor_module, "CLOB_HOST", "https://clob.example"
-    )
-
-
-def test_unknown_signature_type_fails_loudly():
+def test_get_client_uses_official_sdk():
     settings = SimpleNamespace(
-        private_key="0xkey", signature_type=7, deposit_wallet_address="0xwallet"
+        private_key="0xkey", deposit_wallet_address="0xwallet"
     )
-    p1, p2 = _patch_client({0: "EOA", 1: "PROXY", 2: "SAFE", 3: "1271"}, "0xa", "0xa")
-    with p1, p2, patch.object(executor_module, "settings", settings):
-        with pytest.raises(ValueError, match="Unsupported SIGNATURE_TYPE=7"):
+    secure_client = SimpleNamespace(wallet="0xwallet", wallet_type="POLY_PROXY")
+    with patch.object(
+        executor_module.TradeExecutor, "_get_client", return_value=secure_client
+    ):
+        assert _executor()._get_client() is secure_client
+
+
+def test_get_client_requires_private_key():
+    settings = SimpleNamespace(private_key="", deposit_wallet_address="0xwallet")
+    with patch.object(executor_module, "settings", settings):
+        with pytest.raises(ValueError, match="PRIVATE_KEY not configured"):
             _executor()._get_client()
 
 
-def test_poly_1271_is_not_refused_by_the_signer_check():
+def test_create_client_passes_wallet_to_secure_client():
     settings = SimpleNamespace(
-        private_key="0xkey", signature_type=3, deposit_wallet_address="0xwallet"
+        private_key="0xkey", deposit_wallet_address="0xwallet"
     )
-    p1, p2 = _patch_client({0: "EOA", 1: "PROXY", 2: "SAFE", 3: "1271"}, "0xkeyaddr", "0xwallet")
-    with p1, p2, patch.object(executor_module, "settings", settings):
+    fake_secure = MagicMock()
+    fake_secure.SecureClient.create.return_value = SimpleNamespace(
+        wallet="0xwallet",
+        wallet_type="POLY_PROXY",
+        _ctx=SimpleNamespace(signer_type="OWNER"),
+    )
+    with patch.dict("sys.modules", {"polymarket": fake_secure}), patch.object(
+        executor_module, "settings", settings
+    ):
         client = _executor()._get_client()
-    assert client is not None
-
-
-def test_proxy_mismatch_still_fails_fast():
-    settings = SimpleNamespace(
-        private_key="0xkey", signature_type=1, deposit_wallet_address="0xwallet"
+    assert client.wallet == "0xwallet"
+    fake_secure.SecureClient.create.assert_called_once_with(
+        private_key="0xkey", wallet="0xwallet"
     )
-    p1, p2 = _patch_client({0: "EOA", 1: "PROXY", 2: "SAFE", 3: "1271"}, "0xkeyaddr", "0xwallet")
-    with p1, p2, patch.object(executor_module, "settings", settings):
-        with pytest.raises(ValueError, match="Order signer address does not match"):
-            _executor()._get_client()
+
+
+def test_order_placement_uses_official_sdk():
+    executor = executor_module.TradeExecutor(dry_run=False)
+    secure_client = MagicMock()
+    secure_client.create_limit_order.return_value = object()
+    secure_client.post_order.return_value = SimpleNamespace(
+        ok=True, order_id="order-123", status="live"
+    )
+    with patch.object(executor, "_get_client", return_value=secure_client):
+        result = executor.place_order(
+            token_id="847972256812893173326171040694221397649072023871249395133373903312185720833",
+            price=0.34,
+            size=5,
+            side="BUY",
+            order_type_name="GTD",
+            expiration=1798520000,
+            tick_size="0.001",
+            neg_risk=False,
+        )
+    assert result["order_id"] == "order-123"
+    assert result["status"] == "live"
+    kwargs = secure_client.create_limit_order.call_args.kwargs
+    assert kwargs["side"] == "BUY"
+    assert kwargs["expiration"] == 1798520000
+    assert float(kwargs["price"]) == pytest.approx(0.34)
+    secure_client.post_order.assert_called_once_with(
+        secure_client.create_limit_order.return_value
+    )
+
+
+def test_order_rejection_raises():
+    executor = executor_module.TradeExecutor(dry_run=False)
+    secure_client = MagicMock()
+    secure_client.create_limit_order.return_value = object()
+    secure_client.post_order.return_value = SimpleNamespace(
+        ok=False, order_id="", status="", message="no deposit wallet found for owner"
+    )
+    with patch.object(executor, "_get_client", return_value=secure_client):
+        with pytest.raises(RuntimeError, match="no deposit wallet found for owner"):
+            executor.place_order(
+                token_id="847972256812893173326171040694221397649072023871249395133373903312185720833",
+                price=0.34,
+                size=5,
+                side="BUY",
+                order_type_name="GTC",
+                expiration=0,
+                tick_size="0.001",
+                neg_risk=False,
+            )
+
+
+def test_get_order_normalizes_model():
+    executor = executor_module.TradeExecutor(dry_run=False)
+    secure_client = MagicMock()
+    secure_client.get_order.return_value = SimpleNamespace(
+        model_dump=lambda mode="json": {"status": "MATCHED", "size_matched": "15"}
+    )
+    with patch.object(executor, "_get_client", return_value=secure_client):
+        order = executor.get_order("order-123")
+    assert order == {"status": "MATCHED", "size_matched": "15"}
+    secure_client.get_order.assert_called_once_with(order_id="order-123")

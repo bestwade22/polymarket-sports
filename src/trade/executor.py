@@ -11,6 +11,14 @@ Two order shapes are used by this bot:
   placement, so a stale trigger cannot fill hours later;
 * the **recovery sell** is ``GTC`` at the original pre-game price, so it
   survives until the market resolves.
+
+Orders are placed with the official ``polymarket-client`` SDK. The legacy
+``py-clob-client-v2`` fails for this account: it signs V2 orders with the
+wrong EIP-712 domain (rejected as ``invalid POLY_PROXY signature``) and,
+when ``SIGNATURE_TYPE=3`` is used, sets the order signer to the funder
+while the API key belongs to the EOA (rejected as ``the order signer address
+has to be the address of the API KEY``). The official SDK classifies the
+wallet on-chain and signs the correct EIP-712 payload for it.
 """
 
 import logging
@@ -19,57 +27,12 @@ from datetime import datetime, timezone
 from decimal import Decimal, ROUND_DOWN, InvalidOperation
 from typing import Any, Optional
 
-from config.settings import CHAIN_ID, CLOB_HOST, settings
+from config.settings import settings
 
 logger = logging.getLogger(__name__)
 
 MIN_ORDER_PRICE = Decimal("0.001")
 MAX_ORDER_PRICE = Decimal("0.999")
-
-SIGNER_API_KEY_MISMATCH = (
-    "Order signer address does not match the CLOB API key address. "
-    "For SIGNATURE_TYPE=3 (POLY_1271 / deposit wallet) the order is signed by "
-    "DEPOSIT_WALLET_ADDRESS while the API key is derived from the EOA, so the "
-    "two differ by design for that type and it is not enabled here. "
-    "If you use a Polymarket email/Magic wallet, set SIGNATURE_TYPE=1 and "
-    "DEPOSIT_WALLET_ADDRESS to your Polymarket proxy wallet (profile address). "
-    "If you trade from MetaMask directly, use SIGNATURE_TYPE=0 and leave "
-    "DEPOSIT_WALLET_ADDRESS empty."
-)
-
-
-def _import_clob():
-    """Import CLOB client (v2 preferred, v1 fallback)."""
-    try:
-        from py_clob_client_v2 import ClobClient, OrderArgs, OrderType, PartialCreateOrderOptions
-        from py_clob_client_v2.order_builder.constants import BUY, SELL
-
-        try:
-            from py_clob_client_v2 import SignatureTypeV2
-
-            sig_map = {
-                0: SignatureTypeV2.EOA,
-                1: SignatureTypeV2.POLY_PROXY,
-                2: SignatureTypeV2.POLY_GNOSIS_SAFE,
-                3: SignatureTypeV2.POLY_1271,
-            }
-        except ImportError:
-            sig_map = None
-
-        return "v2", ClobClient, OrderArgs, OrderType, PartialCreateOrderOptions, BUY, SELL, sig_map
-    except ImportError:
-        pass
-
-    try:
-        from py_clob_client.client import ClobClient
-        from py_clob_client.clob_types import OrderArgs, OrderType, PartialCreateOrderOptions
-        from py_clob_client.order_builder.constants import BUY, SELL
-
-        return "v1", ClobClient, OrderArgs, OrderType, PartialCreateOrderOptions, BUY, SELL, None
-    except ImportError as exc:
-        raise ImportError(
-            "Install py-clob-client-v2 (Python >=3.9.10) or py-clob-client for live trading"
-        ) from exc
 
 
 def compute_order_expiration(
@@ -102,75 +65,19 @@ class TradeExecutor:
         if not settings.private_key:
             raise ValueError("PRIVATE_KEY not configured")
 
-        version, ClobClient, _, _, _, _, _, sig_map = _import_clob()
+        from polymarket import SecureClient
 
-        if version == "v2":
-            # An unknown SIGNATURE_TYPE must fail loudly: silently falling
-            # back to 1 signs the order as a proxy wallet, which the CLOB
-            # rejects with "invalid POLY_PROXY signature" when the wallet
-            # is actually a deposit wallet (type 3).
-            if sig_map is None:
-                signature_type = None
-            else:
-                try:
-                    signature_type = sig_map[settings.signature_type]
-                except KeyError:
-                    raise ValueError(
-                        f"Unsupported SIGNATURE_TYPE={settings.signature_type}; "
-                        f"expected one of {sorted(sig_map)}"
-                    ) from None
-            kwargs = {
-                "host": CLOB_HOST,
-                "chain_id": CHAIN_ID,
-                "key": settings.private_key,
-            }
-            if signature_type is not None:
-                kwargs["signature_type"] = signature_type
-            if settings.deposit_wallet_address:
-                kwargs["funder"] = settings.deposit_wallet_address
-            temp = ClobClient(**kwargs)
-            creds = temp.create_or_derive_api_key()
-            kwargs["creds"] = creds
-            self._client = ClobClient(**kwargs)
-            self._validate_signer_api_key_alignment()
-        else:
-            temp = ClobClient(CLOB_HOST, key=settings.private_key, chain_id=CHAIN_ID)
-            creds = temp.create_or_derive_api_creds()
-            self._client = ClobClient(
-                CLOB_HOST,
-                key=settings.private_key,
-                chain_id=CHAIN_ID,
-                creds=creds,
-                signature_type=settings.signature_type,
-                funder=settings.deposit_wallet_address or None,
-            )
+        kwargs = {"private_key": settings.private_key}
+        if settings.deposit_wallet_address:
+            kwargs["wallet"] = settings.deposit_wallet_address
+        self._client = SecureClient.create(**kwargs)
+        logger.info(
+            "CLOB client ready: wallet=%s wallet_type=%s signer_type=%s",
+            self._client.wallet,
+            self._client.wallet_type,
+            self._client._ctx.signer_type,
+        )
         return self._client
-
-    def _validate_signer_api_key_alignment(self) -> None:
-        """Check the order signer against the CLOB API key address.
-
-        For POLY_1271 (deposit wallet) the order is signed by the funder
-        while the API key is derived from the EOA, so the two addresses
-        differ by design: warn instead of refusing. For every other type
-        they must match, and a mismatch means the wallet/type pair is
-        wrong - fail fast rather than let the CLOB reject the order.
-        """
-        client = self._client
-        if client is None or client.signer is None:
-            return
-        order_signer = client.builder._v2_order_signer()
-        api_signer = client.signer.address()
-        if order_signer.lower() == api_signer.lower():
-            return
-        if settings.signature_type == 3:
-            logger.warning(
-                "POLY_1271: order signer %s (deposit wallet) differs from API key signer %s; "
-                "this is expected for type 3",
-                order_signer,
-                api_signer,
-            )
-            return
-        raise ValueError(SIGNER_API_KEY_MISMATCH)
 
     def place_order(
         self,
@@ -213,38 +120,38 @@ class TradeExecutor:
             logger.info("DRY RUN %s: %s", side, result)
             return result
 
-        version, _, OrderArgs, OrderType, PartialCreateOrderOptions, BUY, SELL, _ = _import_clob()
-        client = self._get_client()
-        order_type = OrderType.GTD if order_type_name == "GTD" else OrderType.GTC
-        order_side = SELL if side == "SELL" else BUY
-        safe_price = self._sanitize_order_price(
-            order_price=price,
-            tick_size=tick_size,
-            market_id=market_id or token_id,
-            side_name=side,
-        )
-
-        response = client.create_and_post_order(
-            OrderArgs(
-                token_id=token_id,
-                price=safe_price,
-                size=size,
-                side=order_side,
-                expiration=expiration,
-            ),
-            options=PartialCreateOrderOptions(
+        safe_price = float(
+            self._sanitize_order_price(
+                order_price=price,
                 tick_size=tick_size,
-                neg_risk=neg_risk,
-            ),
-            order_type=order_type,
+                market_id=market_id or token_id,
+                side_name=side,
+            )
         )
 
-        logger.info("%s order placed: %s", side, response)
+        client = self._get_client()
+        signed = client.create_limit_order(
+            token_id=str(token_id),
+            price=str(safe_price),
+            size=str(size),
+            side=side,
+            expiration=expiration or None,
+        )
+        response = client.post_order(signed)
+        if hasattr(response, "ok") and not response.ok:
+            raise RuntimeError(f"CLOB rejected {side} order: {response.message}")
+
+        result = {
+            "orderID": getattr(response, "order_id", None),
+            "status": getattr(response, "status", None),
+            "success": getattr(response, "ok", True),
+        }
+        logger.info("%s order placed: %s", side, result)
         return {
             "dry_run": False,
             "side": side,
-            "order_id": response.get("orderID") or response.get("order_id"),
-            "status": response.get("status"),
+            "order_id": result["orderID"],
+            "status": result["status"],
             "price": safe_price,
             "size": size,
             "market_id": market_id,
@@ -253,7 +160,7 @@ class TradeExecutor:
             "order_type": order_type_name,
             "expiration": expiration,
             "expires_at": expires_at,
-            "response": response,
+            "response": result,
         }
 
     def buy_team(
@@ -321,13 +228,15 @@ class TradeExecutor:
         if not order_id:
             return None
         try:
-            version, _, _, _, _, _, _, _ = _import_clob()
             client = self._get_client()
-            if version == "v2":
-                response = client.get_order(order_id)
-            else:  # pragma: no cover - v1 fallback
-                response = client.get_order(order_id)
-            return response if isinstance(response, dict) else None
+            order = client.get_order(order_id=order_id)
+            if order is None:
+                return None
+            if hasattr(order, "model_dump"):
+                return order.model_dump(mode="json")
+            if isinstance(order, dict):
+                return order
+            return None
         except Exception as exc:
             logger.warning("Failed to fetch order %s: %s", order_id, exc)
             return None
