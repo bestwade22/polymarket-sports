@@ -34,7 +34,6 @@
 
   var DAYS_PER_BATCH = 7;      // ET days requested per scroll batch
   var INITIAL_DAYS = 7;        // ET days requested on a fresh load
-  var LOAD_ALL_BATCH = 90;     // ET days requested per "Load all history" click
   var MAX_LOADED_DAYS = 365;   // how far back the table will walk
 
   var state = {
@@ -1170,6 +1169,7 @@
   }
 
   var loadAllRunning = false;
+  var loadAllHistoryActive = false;
 
   function setSentinel(message, hidden) {
     var sentinel = el("games-sentinel");
@@ -1178,20 +1178,34 @@
     sentinel.textContent = message;
   }
 
-  // Load older games in batches of ``days`` until every available day is
-  // loaded or MAX_LOADED_DAYS is reached. Used by the "Load all history"
-  // button, which avoids making the reader scroll through a year of slates.
+  // Load all available history in small, Lambda-friendly batches. Each
+  // batch asks for DAYS_PER_BATCH days (the same size as scroll loading)
+  // until no older games are found, MAX_LOADED_DAYS is hit, or a request
+  // fails. During the walk, loadAllRunning stays true so the scroll
+  // observer cannot start a competing batch.
+  function loadAllHistory() {
+    var step = function () {
+      if (state.exhausted) return Promise.resolve();
+      return loadOlderBatches(DAYS_PER_BATCH).then(function () {
+        if (state.exhausted) return;
+        return step();
+      });
+    };
+    return step();
+  }
+
   function loadOlderBatches(days) {
     if (state.loading || state.exhausted || loadAllRunning) return Promise.resolve();
     var oldest = oldestLoadedDate();
     if (!oldest) return Promise.resolve();
 
-        loadAllRunning = true;
-        var anchor = shiftDays(oldest, -1);
-        var url = apiBase() + "?date=" + encodeURIComponent(anchor) + "&days=" + days;
-        var failed = false;
-        state.loading = true;
-        setSentinel("Loading older games...", false);
+    var isLoadAll = loadAllHistoryActive;
+    loadAllRunning = true;
+    var anchor = shiftDays(oldest, -1);
+    var url = apiBase() + "?date=" + encodeURIComponent(anchor) + "&days=" + days;
+    var failed = false;
+    state.loading = true;
+    setSentinel("Loading older games...", false);
 
     diag("info", "GET older " + url, { url: url, at: new Date().toLocaleTimeString() });
     return fetch(url)
@@ -1239,10 +1253,12 @@
       })
       .then(function () {
         state.loading = false;
+        // Only a scroll-triggered batch releases loadAllRunning; a
+        // load-all walk keeps it held until every batch is finished.
+        if (!isLoadAll) loadAllRunning = false;
         // Keep the sentinel in layout when there is more to load: a hidden
         // sentinel can never intersect, so hiding it would stop scroll loading.
         setSentinel(state.exhausted ? "No older games" : "", state.exhausted);
-        loadAllRunning = false;
         if (failed) return;
         if (!state.exhausted) return loadOlderBatches(days);
       });
@@ -1453,12 +1469,21 @@
     if (loadAllBtn) {
       loadAllBtn.addEventListener("click", function () {
         if (loadAllRunning || state.exhausted) return;
+        loadAllHistoryActive = true;
+        loadAllRunning = true;
         var old = loadAllBtn.textContent;
         loadAllBtn.disabled = true;
         loadAllBtn.textContent = "Loading...";
-        loadOlderBatches(LOAD_ALL_BATCH).then(function () {
+        loadAllHistory().then(function () {
+          loadAllHistoryActive = false;
+          loadAllRunning = false;
           loadAllBtn.disabled = false;
           loadAllBtn.textContent = state.exhausted ? "All history loaded" : old;
+        }, function () {
+          loadAllHistoryActive = false;
+          loadAllRunning = false;
+          loadAllBtn.disabled = false;
+          loadAllBtn.textContent = old;
         });
       });
     }
