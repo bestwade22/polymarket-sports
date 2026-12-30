@@ -790,7 +790,10 @@
     });
     var dropRows = dropBands.map(function (band) {
       var stats = analyseGroup(band.games, shareCount);
-      return "<td>0% to -" + band.high + "%</td>" +
+      var label = band.low === 0
+        ? "0% to -" + band.high + "%"
+        : "-" + band.low + "% to -" + band.high + "%";
+      return "<td>" + label + "</td>" +
         '<td class="num">' + band.games.length + "</td>" +
         '<td class="num">' + stats.winPct + "</td>" +
         pnlCell(stats.pnl);
