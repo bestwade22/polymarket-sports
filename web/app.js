@@ -595,6 +595,71 @@
     return null;
   }
 
+  // Opponent's pre-game mid, from the snapshot or by deriving 1 - mid.
+  function opponentPreGameMid(g) {
+    var prices = g.pre_game_prices || {};
+    var mon = String(g.monitored_team || "").toLowerCase();
+    for (var team in prices) {
+      if (!Object.prototype.hasOwnProperty.call(prices, team)) continue;
+      if (mon && team.toLowerCase() === mon) continue;
+      var raw = prices[team] && prices[team].mid;
+      if (hasNumber(raw)) return Number(raw);
+    }
+    if (hasNumber(g.pre_game_mid)) return 1 - Number(g.pre_game_mid);
+    return null;
+  }
+
+  // Hypothetical P&L if the monitored team had been bought at its
+  // pre-game mid and held to resolution: $1 per winning share, $0 for a
+  // loss. Sized by the bot's SHARE_COUNT from the API config.
+  function preGamePnlPerShare(g) {
+    if (!g.result || typeof g.result.monitored_won !== "boolean") return null;
+    if (!hasNumber(g.pre_game_mid)) return null;
+    var mid = Number(g.pre_game_mid);
+    return g.result.monitored_won ? (1 - mid) : -mid;
+  }
+
+  // Summarise a subset of games: count, win rate and hypothetical P&L on
+  // finished games with a pre-game mid.
+  function analyseGroup(subset, shareCount) {
+    var wins = 0, pnlPerShare = 0, priced = 0;
+    subset.forEach(function (g) {
+      var pnl = preGamePnlPerShare(g);
+      if (pnl === null) return;
+      priced += 1;
+      pnlPerShare += pnl;
+      if (g.result.monitored_won) wins += 1;
+    });
+    return {
+      games: subset.length,
+      priced: priced,
+      wins: wins,
+      winPct: pct(wins, priced),
+      pnl: priced ? pnlPerShare * shareCount : null,
+      pnlPerShare: priced ? pnlPerShare / priced : null
+    };
+  }
+
+  function pnlCell(value) {
+    return value === null
+      ? '<td class="num">-</td>'
+      : '<td class="num ' + signClass(value) + '">' + fmtPnl(value) + "</td>";
+  }
+
+  function renderAnalysisTable(selector, rows) {
+    var tbody = document.querySelector(selector + " tbody");
+    tbody.innerHTML = "";
+    rows.forEach(function (row) {
+      var tr = document.createElement("tr");
+      tr.innerHTML = row;
+      tbody.appendChild(tr);
+    });
+  }
+
+  function fmtBand(low, high) {
+    return low.toFixed(2) + "-" + high.toFixed(2);
+  }
+
   function renderAnalysis(games) {
     var finished = games.filter(function (g) {
       return g.result && typeof g.result.monitored_won === "boolean";
@@ -616,20 +681,11 @@
       return hasNumber(g.lowest_bid) && hasNumber(g.pre_game_mid) && mid > 0 && low <= mid * 0.25;
     });
 
-    // Hypothetical P&L if the monitored team had been bought at its
-    // pre-game mid and held to resolution: $1 per winning share, $0 for a
-    // loss. Sized by the bot's SHARE_COUNT from the API config.
     var shareCount = Number(state.lastPayload && state.lastPayload.config &&
       state.lastPayload.config.share_count) || 1;
-    var prePnlPerShare = 0;
-    var preBuyCount = 0;
-    finished.forEach(function (g) {
-      if (!hasNumber(g.pre_game_mid)) return;
-      var mid = Number(g.pre_game_mid);
-      prePnlPerShare += g.result.monitored_won ? (1 - mid) : -mid;
-      preBuyCount += 1;
-    });
-    var prePnl = prePnlPerShare * shareCount;
+    var overall = analyseGroup(finished, shareCount);
+    var prePnl = overall.pnl;
+    var preBuyCount = overall.priced;
 
     setStat("a-mon-win-pct", pct(monWins.length, finished.length),
       monWins.length + " / " + finished.length + " finished games",
@@ -643,42 +699,116 @@
       quarterGames.length + " / " + finished.length +
       " finished games (lowest <= 25% of pre-game mid)");
     var prePnlNode = el("a-mon-pre-pnl");
-    prePnlNode.textContent = preBuyCount ? fmtPnl(prePnl) : "-";
-    prePnlNode.className = "stat-value" + (preBuyCount ? " " + signClass(prePnl) : "");
+    prePnlNode.textContent = prePnl !== null ? fmtPnl(prePnl) : "-";
+    prePnlNode.className = "stat-value" + (prePnl !== null ? " " + signClass(prePnl) : "");
     var preNote = el("a-mon-pre-pnl-note");
     if (preNote) {
       preNote.textContent = preBuyCount
-        ? shareCount + " shares @ pre-game mid, " + monWins.length + " W / " +
-          (finished.length - monWins.length) + " L, " + fmtPnl(prePnlPerShare) + "/share"
+        ? shareCount + " shares @ pre-game mid, " + overall.wins + " W / " +
+          (preBuyCount - overall.wins) + " L, " +
+          (overall.pnlPerShare !== null ? fmtPnl(overall.pnlPerShare) + "/share" : "-")
         : "no finished games with a pre-game price";
     }
 
-    // Home / away monitor rate and win rate.
-    var roles = { away: { games: 0, wins: 0, finished: 0 }, home: { games: 0, wins: 0, finished: 0 } };
+    // Monitored side: games, monitor rate, win % and win P&L.
+    var roles = { home: [], away: [] };
     var roleKnown = 0;
     games.forEach(function (g) {
       var role = monitoredRole(g);
       if (!role) return;
       roleKnown += 1;
-      roles[role].games += 1;
-      if (g.result && typeof g.result.monitored_won === "boolean") {
-        roles[role].finished += 1;
-        if (g.result.monitored_won) roles[role].wins += 1;
-      }
+      roles[role].push(g);
     });
+    var sideRows = ["Home", "Away"].map(function (label) {
+      var subset = roles[label.toLowerCase()];
+      var stats = analyseGroup(subset, shareCount);
+      return "<td>" + label + "</td>" +
+        '<td class="num">' + subset.length + "</td>" +
+        '<td class="num">' + pct(subset.length, roleKnown) + "</td>" +
+        '<td class="num">' + stats.winPct + "</td>" +
+        pnlCell(stats.pnl);
+    });
+    renderAnalysisTable("#analysis-table", sideRows);
 
-    var tbody = document.querySelector("#analysis-table tbody");
-    tbody.innerHTML = "";
-    ["Home", "Away"].forEach(function (label) {
-      var r = roles[label.toLowerCase()];
-      var tr = document.createElement("tr");
-      tr.innerHTML =
-        "<td>" + label + "</td>" +
-        '<td class="num">' + r.games + "</td>" +
-        '<td class="num">' + pct(r.games, roleKnown) + "</td>" +
-        '<td class="num">' + pct(r.wins, r.finished) + "</td>";
-      tbody.appendChild(tr);
+    // Pre-game size diff in 0.05 bands, e.g. 0.345 vs 0.655 -> 0.310 -> 0.30-0.35.
+    var diffBands = [];
+    for (var d = 0; d < 20; d++) {
+      diffBands.push({ low: d * 0.05, high: (d + 1) * 0.05, games: [] });
+    }
+    var diffUnknown = [];
+    finished.forEach(function (g) {
+      var mid = Number(g.pre_game_mid);
+      var opp = opponentPreGameMid(g);
+      if (!hasNumber(g.pre_game_mid) || opp === null) {
+        diffUnknown.push(g);
+        return;
+      }
+      var diff = Math.abs(mid - opp);
+      var idx = Math.floor(diff / 0.05 + 1e-9);
+      if (idx >= diffBands.length) idx = diffBands.length - 1;
+      diffBands[idx].games.push(g);
     });
+    var diffRows = diffBands.map(function (band) {
+      var stats = analyseGroup(band.games, shareCount);
+      return "<td>" + fmtBand(band.low, band.high) + "</td>" +
+        '<td class="num">' + band.games.length + "</td>" +
+        '<td class="num">' + stats.winPct + "</td>" +
+        pnlCell(stats.pnl);
+    });
+    if (diffUnknown.length) {
+      var u = analyseGroup(diffUnknown, shareCount);
+      diffRows.push("<td>unknown</td>" +
+        '<td class="num">' + diffUnknown.length + "</td>" +
+        '<td class="num">' + u.winPct + "</td>" +
+        pnlCell(u.pnl));
+    }
+    renderAnalysisTable("#analysis-diff-table", diffRows);
+
+    // Lowest (1H) % drop in 10% bands: 0 to -10%, -10% to -20%, ...
+    var dropBands = [];
+    for (var b = 0; b < 10; b++) {
+      dropBands.push({ low: b * 10, high: (b + 1) * 10, games: [] });
+    }
+    var dropUnknown = [];
+    var dropRose = [];
+    finished.forEach(function (g) {
+      var low = Number(g.lowest_bid_first_half);
+      var mid = Number(g.pre_game_mid);
+      if (!hasNumber(g.lowest_bid_first_half) || !hasNumber(g.pre_game_mid) || mid <= 0) {
+        dropUnknown.push(g);
+        return;
+      }
+      var dropPct = (1 - low / mid) * 100;
+      if (dropPct < 0) {
+        dropRose.push(g);
+        return;
+      }
+      var idx = Math.floor(dropPct / 10 + 1e-9);
+      if (idx >= dropBands.length) idx = dropBands.length - 1;
+      dropBands[idx].games.push(g);
+    });
+    var dropRows = dropBands.map(function (band) {
+      var stats = analyseGroup(band.games, shareCount);
+      return "<td>0% to -" + band.high + "%</td>" +
+        '<td class="num">' + band.games.length + "</td>" +
+        '<td class="num">' + stats.winPct + "</td>" +
+        pnlCell(stats.pnl);
+    });
+    if (dropRose.length) {
+      var dr = analyseGroup(dropRose, shareCount);
+      dropRows.push("<td>rose (&gt; 0%)</td>" +
+        '<td class="num">' + dropRose.length + "</td>" +
+        '<td class="num">' + dr.winPct + "</td>" +
+        pnlCell(dr.pnl));
+    }
+    if (dropUnknown.length) {
+      var du = analyseGroup(dropUnknown, shareCount);
+      dropRows.push("<td>unknown</td>" +
+        '<td class="num">' + dropUnknown.length + "</td>" +
+        '<td class="num">' + du.winPct + "</td>" +
+        pnlCell(du.pnl));
+    }
+    renderAnalysisTable("#analysis-drop-table", dropRows);
   }
 
   /* --- game filters -----------------------------------------------------

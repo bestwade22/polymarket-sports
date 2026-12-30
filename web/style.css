@@ -182,7 +182,25 @@ td a:hover { text-decoration: underline; }
   padding: 14px 16px;
 }
 .panel.analysis-panel { border-color: #2f3b4a; }
-#analysis-table th, #analysis-table td { padding: 7px 14px; }
+.panel.analysis-panel h3.analysis-subtitle {
+  margin: 0;
+  padding: 10px 16px 4px;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: .6px;
+  color: var(--text);
+  border-top: 1px solid var(--border);
+}
+.analysis-hint {
+  margin: 0;
+  padding: 0 16px 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.panel.analysis-panel .table-wrap { border-top: 1px solid #1c2129; }
+#analysis-table th, #analysis-table td,
+#analysis-diff-table th, #analysis-diff-table td,
+#analysis-drop-table th, #analysis-drop-table td { padding: 7px 14px; }
 
 /* --- filter dropdowns -------------------------------------------------- */
 .filters-panel h2 { display: flex; align-items: center; justify-content: space-between; }

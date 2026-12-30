@@ -41,6 +41,7 @@
         <div class="stat"><span class="stat-label">Lowest game Q %</span><span class="stat-value" id="a-low-q-pct">-</span><span class="stat-note" id="a-low-q-pct-note">&nbsp;</span></div>
         <div class="stat"><span class="stat-label">Monitored win P&amp;L (pre-game buy)</span><span class="stat-value" id="a-mon-pre-pnl">-</span><span class="stat-note" id="a-mon-pre-pnl-note">&nbsp;</span></div>
       </div>
+      <h3 class="analysis-subtitle">Monitored side</h3>
       <div class="table-wrap">
         <table id="analysis-table">
           <thead>
@@ -49,6 +50,37 @@
               <th>Games</th>
               <th>Monitored %</th>
               <th>Monitored win %</th>
+              <th>Monitored win P&amp;L (pre-game buy)</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <h3 class="analysis-subtitle">Pre-game size diff (0.05 bands)</h3>
+      <p class="analysis-hint">|monitored pre-game mid - opponent pre-game mid|, e.g. 0.345 vs 0.655 &rarr; diff 0.310 &rarr; band 0.30-0.35</p>
+      <div class="table-wrap">
+        <table id="analysis-diff-table">
+          <thead>
+            <tr>
+              <th>Diff band</th>
+              <th>Games</th>
+              <th>Monitored win %</th>
+              <th>Monitored win P&amp;L (pre-game buy)</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <h3 class="analysis-subtitle">Lowest (1H) % drop bands</h3>
+      <p class="analysis-hint">Drop from the monitored team's pre-game mid to its lowest bid before halftime, e.g. -15% &rarr; band -10% to -20%</p>
+      <div class="table-wrap">
+        <table id="analysis-drop-table">
+          <thead>
+            <tr>
+              <th>Drop band</th>
+              <th>Games</th>
+              <th>Monitored win %</th>
+              <th>Monitored win P&amp;L (pre-game buy)</th>
             </tr>
           </thead>
           <tbody></tbody>
