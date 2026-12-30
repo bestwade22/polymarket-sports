@@ -33,7 +33,13 @@
 
   <main>
     <section class="panel analysis-panel" id="analysis-panel">
-      <h2>Analysis (filtered games)</h2>
+      <h2 class="collapse-heading">
+        <button type="button" id="analysis-toggle" class="panel-toggle" aria-expanded="false" aria-controls="analysis-body">
+          <span class="toggle-caret" aria-hidden="true"></span>
+          Analysis (filtered games)
+        </button>
+      </h2>
+      <div id="analysis-body" hidden>
       <div class="analysis-grid" id="analysis-grid">
         <div class="stat"><span class="stat-label">Monitored team win %</span><span class="stat-value" id="a-mon-win-pct">-</span><span class="stat-note" id="a-mon-win-pct-note">&nbsp;</span></div>
         <div class="stat"><span class="stat-label">Triggered game %</span><span class="stat-value" id="a-trig-pct">-</span><span class="stat-note" id="a-trig-pct-note">&nbsp;</span></div>
@@ -85,6 +91,7 @@
           </thead>
           <tbody></tbody>
         </table>
+      </div>
       </div>
     </section>
 
@@ -142,7 +149,14 @@
     </section>
 
     <section class="panel">
-      <h2>Games</h2>
+      <h2 class="collapse-heading">
+        <button type="button" id="games-toggle" class="panel-toggle" aria-expanded="true" aria-controls="games-body">
+          <span class="toggle-caret" aria-hidden="true"></span>
+          Games
+        </button>
+        <button type="button" id="load-all-games" class="cal-btn wide">Load all history</button>
+      </h2>
+      <div id="games-body">
       <div class="table-wrap" id="games-table-wrap">
         <table id="games-table">
           <thead>
@@ -166,6 +180,7 @@
           <tbody></tbody>
         </table>
         <div class="scroll-sentinel" id="games-sentinel" hidden>Loading older games...</div>
+      </div>
       </div>
     </section>
 
