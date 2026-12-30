@@ -173,6 +173,17 @@ td.muted { color: var(--muted); }
 td a { color: var(--accent); text-decoration: none; }
 td a:hover { text-decoration: underline; }
 
+/* --- analysis panel ----------------------------------------------------- */
+
+.analysis-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  padding: 14px 16px;
+}
+.panel.analysis-panel { border-color: #2f3b4a; }
+#analysis-table th, #analysis-table td { padding: 7px 14px; }
+
 /* --- filter dropdowns -------------------------------------------------- */
 .filters-panel h2 { display: flex; align-items: center; justify-content: space-between; }
 .filters {

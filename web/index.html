@@ -32,6 +32,30 @@
   </section>
 
   <main>
+    <section class="panel analysis-panel" id="analysis-panel">
+      <h2>Analysis (filtered games)</h2>
+      <div class="analysis-grid" id="analysis-grid">
+        <div class="stat"><span class="stat-label">Monitored team win %</span><span class="stat-value" id="a-mon-win-pct">-</span><span class="stat-note" id="a-mon-win-pct-note">&nbsp;</span></div>
+        <div class="stat"><span class="stat-label">Triggered game %</span><span class="stat-value" id="a-trig-pct">-</span><span class="stat-note" id="a-trig-pct-note">&nbsp;</span></div>
+        <div class="stat"><span class="stat-label">Triggered &amp; win %</span><span class="stat-value" id="a-trig-win-pct">-</span><span class="stat-note" id="a-trig-win-pct-note">&nbsp;</span></div>
+        <div class="stat"><span class="stat-label">Lowest game Q %</span><span class="stat-value" id="a-low-q-pct">-</span><span class="stat-note" id="a-low-q-pct-note">&nbsp;</span></div>
+        <div class="stat"><span class="stat-label">Monitored win P&amp;L (pre-game buy)</span><span class="stat-value" id="a-mon-pre-pnl">-</span><span class="stat-note" id="a-mon-pre-pnl-note">&nbsp;</span></div>
+      </div>
+      <div class="table-wrap">
+        <table id="analysis-table">
+          <thead>
+            <tr>
+              <th>Monitored side</th>
+              <th>Games</th>
+              <th>Monitored %</th>
+              <th>Monitored win %</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
     <section class="panel filters-panel" id="filters-panel">
       <h2>
         Filters

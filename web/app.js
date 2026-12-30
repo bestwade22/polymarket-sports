@@ -559,6 +559,128 @@
     return html;
   }
 
+  // The analysis figures below are computed over the games that survived
+  // the filters, so every number updates when a filter changes.
+  function pct(part, total) {
+    if (!total) return "-";
+    return (part / total * 100).toFixed(1) + "%";
+  }
+
+  function isTriggeredGame(g) {
+    var status = String(g.status || "");
+    return status === "triggered" || status === "traded" ||
+      g.triggered_at !== null && g.triggered_at !== undefined ||
+      g.trigger_price !== null && g.trigger_price !== undefined;
+  }
+
+  // Which side ("away" / "home") the bot monitored for a game.
+  function monitoredRole(g) {
+    var team = String(g.monitored_team || "").trim().toLowerCase();
+    if (!team) return null;
+    var prices = g.pre_game_prices || {};
+    var snapshot = prices[g.monitored_team];
+    if (snapshot && (snapshot.role === "away" || snapshot.role === "home")) {
+      return snapshot.role;
+    }
+    var pairs = [
+      ["away", g.away_team, g.away_abbr],
+      ["home", g.home_team, g.home_abbr]
+    ];
+    for (var i = 0; i < pairs.length; i++) {
+      var role = pairs[i][0];
+      var name = String(pairs[i][1] || "").trim().toLowerCase();
+      var abbr = String(pairs[i][2] || "").trim().toLowerCase();
+      if (team === name || (abbr && team === abbr)) return role;
+    }
+    return null;
+  }
+
+  function renderAnalysis(games) {
+    var finished = games.filter(function (g) {
+      return g.result && typeof g.result.monitored_won === "boolean";
+    });
+    var monWins = finished.filter(function (g) { return g.result.monitored_won === true; });
+    var triggered = games.filter(isTriggeredGame);
+    var triggeredFinished = triggered.filter(function (g) {
+      return g.result && typeof g.result.monitored_won === "boolean";
+    });
+    var triggeredWins = triggeredFinished.filter(function (g) {
+      return g.result.monitored_won === true;
+    });
+
+    // "Lowest game Q": the monitored team's lowest bid during the game fell
+    // to a quarter (<= 25%) of its pre-game mid, i.e. a >= 75% drop.
+    var quarterGames = finished.filter(function (g) {
+      var low = Number(g.lowest_bid);
+      var mid = Number(g.pre_game_mid);
+      return hasNumber(g.lowest_bid) && hasNumber(g.pre_game_mid) && mid > 0 && low <= mid * 0.25;
+    });
+
+    // Hypothetical P&L if the monitored team had been bought at its
+    // pre-game mid and held to resolution: $1 per winning share, $0 for a
+    // loss. Sized by the bot's SHARE_COUNT from the API config.
+    var shareCount = Number(state.lastPayload && state.lastPayload.config &&
+      state.lastPayload.config.share_count) || 1;
+    var prePnlPerShare = 0;
+    var preBuyCount = 0;
+    finished.forEach(function (g) {
+      if (!hasNumber(g.pre_game_mid)) return;
+      var mid = Number(g.pre_game_mid);
+      prePnlPerShare += g.result.monitored_won ? (1 - mid) : -mid;
+      preBuyCount += 1;
+    });
+    var prePnl = prePnlPerShare * shareCount;
+
+    setStat("a-mon-win-pct", pct(monWins.length, finished.length),
+      monWins.length + " / " + finished.length + " finished games",
+      monWins.length && monWins.length === finished.length ? "ok" : "");
+    setStat("a-trig-pct", pct(triggered.length, games.length),
+      triggered.length + " / " + games.length + " games");
+    setStat("a-trig-win-pct", pct(triggeredWins.length, triggered.length),
+      triggeredWins.length + " / " + triggered.length + " triggered games" +
+      " (" + pct(triggeredWins.length, games.length) + " of all games)");
+    setStat("a-low-q-pct", pct(quarterGames.length, finished.length),
+      quarterGames.length + " / " + finished.length +
+      " finished games (lowest <= 25% of pre-game mid)");
+    var prePnlNode = el("a-mon-pre-pnl");
+    prePnlNode.textContent = preBuyCount ? fmtPnl(prePnl) : "-";
+    prePnlNode.className = "stat-value" + (preBuyCount ? " " + signClass(prePnl) : "");
+    var preNote = el("a-mon-pre-pnl-note");
+    if (preNote) {
+      preNote.textContent = preBuyCount
+        ? shareCount + " shares @ pre-game mid, " + monWins.length + " W / " +
+          (finished.length - monWins.length) + " L, " + fmtPnl(prePnlPerShare) + "/share"
+        : "no finished games with a pre-game price";
+    }
+
+    // Home / away monitor rate and win rate.
+    var roles = { away: { games: 0, wins: 0, finished: 0 }, home: { games: 0, wins: 0, finished: 0 } };
+    var roleKnown = 0;
+    games.forEach(function (g) {
+      var role = monitoredRole(g);
+      if (!role) return;
+      roleKnown += 1;
+      roles[role].games += 1;
+      if (g.result && typeof g.result.monitored_won === "boolean") {
+        roles[role].finished += 1;
+        if (g.result.monitored_won) roles[role].wins += 1;
+      }
+    });
+
+    var tbody = document.querySelector("#analysis-table tbody");
+    tbody.innerHTML = "";
+    ["Home", "Away"].forEach(function (label) {
+      var r = roles[label.toLowerCase()];
+      var tr = document.createElement("tr");
+      tr.innerHTML =
+        "<td>" + label + "</td>" +
+        '<td class="num">' + r.games + "</td>" +
+        '<td class="num">' + pct(r.games, roleKnown) + "</td>" +
+        '<td class="num">' + pct(r.wins, r.finished) + "</td>";
+      tbody.appendChild(tr);
+    });
+  }
+
   /* --- game filters -----------------------------------------------------
    *
    * One dropdown per field, each with a fixed set of options, so a filter is
@@ -736,6 +858,7 @@
     // happened to return for one day: with several days loaded (and a
     // filter applied) the two are different numbers.
     renderSummaryForGames(shownGames);
+    renderAnalysis(shownGames);
     renderFilterOptions();
     renderTrades(flattenTrades(), true);
   }
